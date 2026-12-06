@@ -6,11 +6,11 @@ The experiment manifest, model calls and book choices are append-only.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import math
 import sqlite3
+import sys
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -758,6 +758,10 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
 
 def advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
     """Single writer; lock is private to this experiment, not the operating worker."""
+    if sys.platform == "win32":
+        raise ValueError("Comparison collection requires macOS or Linux")
+    import fcntl
+
     if not (directory / "books.sqlite").is_file():
         raise ValueError("Missing private experiment database")
     with (directory / "writer.lock").open("a") as lock:

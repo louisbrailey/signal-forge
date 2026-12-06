@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -57,6 +57,10 @@ def paired_interval(
 
 def finalize(directory: Path) -> dict:
     """Idempotent sealed reveal after calendar end and all positions settled."""
+    if sys.platform == "win32":
+        raise ValueError("Comparison finalization requires macOS or Linux")
+    import fcntl
+
     with (directory / "writer.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
