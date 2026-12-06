@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from signalforge.config.research import GridConfig
+from signalforge.data.calendar import sessions
 from signalforge.db.models import AuditLog, GridPosition, GridTradeRow, PaperAccount
 from signalforge.grid.live import ensure_grid_account, run_grid_daily
 from tests.grid.conftest import GRID_SOURCE, BarWriter
@@ -19,6 +20,7 @@ from tests.grid.conftest import GRID_SOURCE, BarWriter
 _CLOSES = [100.0, 100.0, 94.90, 94.90, 99.70, 99.70]
 _OPENS = [100.0, 100.0, 94.90, 90.00, 99.70, 101.00]
 _START = date(2024, 1, 2)
+_DAYS = sessions(_START, date(2024, 1, 12))
 
 
 def _cfg(**kw: object) -> GridConfig:
@@ -38,7 +40,7 @@ def _run(session: Session, day_index: int, **kw: object) -> object:
     return run_grid_daily(
         session,
         cfg=_cfg(**kw),
-        as_of=_START + timedelta(days=day_index),
+        as_of=_DAYS[day_index],
         symbols=["AAA"],
     )
 
@@ -85,7 +87,7 @@ def test_buy_then_sell_matches_the_engine(session: Session, write_bars: BarWrite
 
     trade = session.scalar(select(GridTradeRow).where(GridTradeRow.side == "buy"))
     assert trade is not None
-    assert trade.session_date == _START + timedelta(days=3)
+    assert trade.session_date == _DAYS[3]
     assert float(trade.anchor_before) == pytest.approx(100.0)
     assert float(trade.anchor_after) == pytest.approx(94.90)
     # Next-open fill with the cost model applied against the trade.
@@ -204,19 +206,43 @@ def test_stale_and_missing_bars_are_reported_not_traded(
     session: Session, write_bars: BarWriter
 ) -> None:
     write_bars("AAA", _CLOSES, _OPENS)
-    # AAA's last bar is d5; asking on d12 makes it 7 calendar days stale (> 5).
+    # The next session has not arrived, so the most recent open cannot be used.
     res = run_grid_daily(
         session,
         cfg=_cfg(),
-        as_of=_START + timedelta(days=12),
+        as_of=_DAYS[6],
         symbols=["AAA", "NOPE"],
     )
     assert res.stale == 1 and res.no_data == 1  # type: ignore[attr-defined]
     assert not list(session.scalars(select(GridTradeRow)))
 
     # Far enough past the lookback window there are no bars at all — still no trade.
-    far = run_grid_daily(session, cfg=_cfg(), as_of=_START + timedelta(days=90), symbols=["AAA"])
+    far = run_grid_daily(session, cfg=_cfg(), as_of=date(2024, 4, 2), symbols=["AAA"])
     assert far.no_data == 1 and far.trades == 0  # type: ignore[attr-defined]
+
+
+def test_default_run_on_exchange_holiday_does_not_use_previous_session(
+    session: Session, write_bars: BarWriter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from signalforge.grid import live
+
+    write_bars("AAA", [100.0, 94.0, 94.0], [100.0, 94.0, 90.0], date(2026, 11, 23))
+    run_grid_daily(session, cfg=_cfg(), as_of=date(2026, 11, 24), symbols=["AAA"])
+    monkeypatch.setattr(live, "now_eastern", lambda: datetime(2026, 11, 26, 18, 50))
+    res = run_grid_daily(session, cfg=_cfg(), symbols=["AAA"])
+    assert not res.ran and res.sessions == {} and res.trades == 0
+    assert not list(session.scalars(select(GridTradeRow)))
+
+
+def test_missing_previous_session_cannot_be_replaced_by_older_close(
+    session: Session, write_bars: BarWriter
+) -> None:
+    write_bars("AAA", [100.0, 94.0], None, date(2026, 11, 23))
+    run_grid_daily(session, cfg=_cfg(), as_of=date(2026, 11, 24), symbols=["AAA"])
+    write_bars("AAA", [92.0], None, date(2026, 11, 27))
+    res = run_grid_daily(session, cfg=_cfg(), as_of=date(2026, 11, 27), symbols=["AAA"])
+    assert res.no_data == 1 and res.sessions == {} and res.trades == 0
+    assert not list(session.scalars(select(GridTradeRow)))
 
 
 def test_dedicated_account_is_separate_from_the_research_account(

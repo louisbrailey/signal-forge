@@ -8,6 +8,7 @@ from datetime import date, timedelta
 import pytest
 from sqlalchemy.orm import Session
 
+from signalforge.data.calendar import sessions
 from signalforge.db.types import utcnow
 from signalforge.domain import LatencyCategory
 
@@ -18,8 +19,7 @@ GRID_SOURCE = "test_grid"
 
 @pytest.fixture
 def write_bars(session: Session) -> BarWriter:
-    """Write consecutive daily bars for a symbol (weekends included — the grid
-    only ever consumes the sessions a symbol actually has)."""
+    """Write daily bars on consecutive NYSE sessions."""
     from signalforge.data.repository import get_or_create_instrument
     from signalforge.db.models import OHLCVDaily
 
@@ -31,11 +31,12 @@ def write_bars(session: Session) -> BarWriter:
     ) -> None:
         inst = get_or_create_instrument(session, symbol)
         op = opens if opens is not None else closes
-        for i, (o, c) in enumerate(zip(op, closes, strict=True)):
+        days = sessions(start, start + timedelta(days=2 * len(closes) + 14))[: len(closes)]
+        for day, o, c in zip(days, op, closes, strict=True):
             session.add(
                 OHLCVDaily(
                     instrument_id=inst.id,
-                    session_date=start + timedelta(days=i),
+                    session_date=day,
                     open=o,
                     high=max(o, c),
                     low=min(o, c),

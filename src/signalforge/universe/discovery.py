@@ -11,12 +11,14 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from functools import partial
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from signalforge.db.models import UniverseTicker
+from signalforge.db.retry import retry_on_lock
 from signalforge.observability import get_logger
 from signalforge.universe.bulk import GroupedDailyClient
 
@@ -111,6 +113,22 @@ def refresh_reference(
     return rep
 
 
+def _save_market_cap(session: Session, ticker: str, result: dict[str, Any]) -> bool:
+    # A failed flush rolls back the transaction before the retry. Re-read the
+    # ticker so a concurrent refresh can safely finish while the HTTP call runs.
+    with session.begin():
+        row = session.scalar(select(UniverseTicker).where(UniverseTicker.ticker == ticker))
+        if row is None or row.market_cap is not None or row.security_type != "CS":
+            return False
+        cap = result.get("market_cap")
+        row.market_cap = float(cap) if isinstance(cap, (int, float)) else None
+        row.sic_code = str(result.get("sic_code") or "")[:8]
+        row.sic_description = str(result.get("sic_description") or "")[:160]
+        row.list_date = _parse_date(result.get("list_date")) or row.list_date
+        row.refreshed_at = datetime.now(UTC)
+    return True
+
+
 def enrich_market_caps(
     session: Session,
     client: GroupedDailyClient,
@@ -145,13 +163,8 @@ def enrich_market_caps(
         except Exception as exc:  # one bad ticker must not stop the run
             _log.warning("universe.market_cap_failed", ticker=tk, error=str(exc)[:120])
             continue
-        res = body.get("results") or {}
-        cap = res.get("market_cap")
-        row.market_cap = float(cap) if isinstance(cap, (int, float)) else None
-        row.sic_code = str(res.get("sic_code") or "")[:8]
-        row.sic_description = str(res.get("sic_description") or "")[:160]
-        row.list_date = _parse_date(res.get("list_date")) or row.list_date
-        row.refreshed_at = datetime.now(UTC)
-        done += 1
-        session.commit()  # one ticker per write transaction; next HTTP call runs lock-free
+        done += retry_on_lock(
+            partial(_save_market_cap, session, tk, body.get("results") or {}),
+            label=f"universe_market_cap:{tk}",
+        )
     return done

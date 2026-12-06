@@ -24,7 +24,8 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
@@ -213,6 +214,34 @@ def test_enrichment_stops_at_the_runs_deadline(session: Session) -> None:
         session, api.client(), ["CSA"], max_requests=250, deadline=time.monotonic() - 1
     )
     assert done == 0 and api.calls == []
+
+
+def test_enrichment_retries_locked_write_without_refetching(session: Session) -> None:
+    _ticker_row(session, "CSA")
+    session.commit()
+    api = FakeMassiveAPI()
+    api.ticker_detail["CSA"] = {"status": "OK", "results": {"market_cap": 5e9}}
+
+    with _write_scope_mid_read() as writer:
+        attempts = 0
+
+        @event.listens_for(writer, "before_flush")
+        def fail_first_flush(*_args: object) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OperationalError(
+                    "UPDATE universe_ticker", {}, sqlite3.OperationalError("database is locked")
+                )
+
+        done = enrich_market_caps(writer, api.client(), ["CSA"], max_requests=1)
+
+    assert done == 1 and attempts == 2
+    assert [url.rsplit("/", 1)[-1] for url in api.calls] == ["CSA"]
+    assert (
+        session.scalar(select(UniverseTicker.market_cap).where(UniverseTicker.ticker == "CSA"))
+        == 5e9
+    )
 
 
 # --------------------------------------------------------------------------- #

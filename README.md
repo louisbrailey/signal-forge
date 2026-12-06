@@ -61,6 +61,9 @@ without modifying it, use
 See [Paper Operations](docs/PAPER_OPERATIONS.md) for current startup and monitoring,
 and the [October 2 verification report](reports/PAPER_RELEASE_2026-10-02.md) for
 observed trades, Kronos comparisons, checks and remaining limitations.
+The [Windows paper study runbook](docs/WINDOWS_PAPER_STUDY.md) describes desktop
+startup, Keep Alive and recovery checks. The [November 28 study checkpoint](docs/PAPER_STUDY_CHECKPOINT_2026-11-28.md)
+records the first three shared collection sessions and the changes they support.
 The authenticated `/paper-console` shows actual simulated decisions and account
 state with automatic refresh. `/kronos` offers offline historical replay from
 stored Massive bars, baseline comparisons, saved experiments, and JSON export.

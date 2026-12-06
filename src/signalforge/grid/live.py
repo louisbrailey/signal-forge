@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 
 from signalforge import RESEARCH_ONLY_NOTICE
 from signalforge.config.research import GridConfig
+from signalforge.data.calendar import now_eastern, sessions
 from signalforge.data.repository import get_daily_bars
 from signalforge.db.models import AuditLog, GridPosition, GridTradeRow, PaperAccount
 from signalforge.db.session import set_write_intent
@@ -51,7 +52,6 @@ from signalforge.observability import get_logger
 
 __all__ = [
     "GridDailyResult",
-    "MAX_BAR_STALENESS_DAYS",
     "params_from_config",
     "ensure_grid_account",
     "run_grid_daily",
@@ -59,10 +59,7 @@ __all__ = [
 
 _log = get_logger("grid.live")
 
-# A symbol whose most recent bar is older than this (calendar days before the
-# run date) is skipped rather than filled at a stale open.
-MAX_BAR_STALENESS_DAYS = 5
-# How far back to look for the two bars the rule needs (previous close + today's open).
+# Calendar and bar lookback, also used to distinguish stale series from absent data.
 _LOOKBACK_DAYS = 20
 _QUANT = Decimal("0.000001")
 
@@ -159,16 +156,24 @@ class _Bars:
     session_open: float
 
 
-def _load_bars(session: Session, symbol: str, as_of: date, source: str) -> tuple[_Bars | None, str]:
+def _load_bars(
+    session: Session, symbol: str, previous: date, target: date, source: str
+) -> tuple[_Bars | None, str]:
     rows = get_daily_bars(
-        session, symbol, as_of - timedelta(days=_LOOKBACK_DAYS), as_of, source=source or None
+        session, symbol, target - timedelta(days=_LOOKBACK_DAYS), target, source=source or None
     )
     if len(rows) < 2:
         return None, "no_data"
     prev, last = rows[-2], rows[-1]
-    if (as_of - last.session_date).days > MAX_BAR_STALENESS_DAYS:
+    if last.session_date != target:
         return None, "stale"
-    if last.open is None or last.open <= 0 or prev.close is None or prev.close <= 0:
+    if (
+        prev.session_date != previous
+        or last.open is None
+        or last.open <= 0
+        or prev.close is None
+        or prev.close <= 0
+    ):
         return None, "no_data"
     return (
         _Bars(
@@ -192,6 +197,7 @@ def run_grid_daily(
 
     ``session`` should be a write-intent scope; the long read phase runs with
     write intent dropped so the SQLite write lock is held only while writing.
+    Only the target NYSE session and its immediate predecessor can supply bars.
     """
     ensure_not_engaged()
 
@@ -203,8 +209,14 @@ def run_grid_daily(
         _log.info("grid.skipped_disabled")
         return GridDailyResult(ran=False, reason="research.grid.enabled is False")
 
+    on = as_of or now_eastern().date()
+    trading_days = sessions(on - timedelta(days=_LOOKBACK_DAYS), on)
+    if not trading_days or trading_days[-1] != on:
+        return GridDailyResult(ran=False, reason="target is not an NYSE session")
+    if len(trading_days) < 2:
+        return GridDailyResult(ran=False, reason="previous NYSE session unavailable")
+    previous = trading_days[-2]
     params = params_from_config(cfg)
-    on = as_of or date.today()
 
     if symbols is None:
         try:
@@ -230,7 +242,7 @@ def run_grid_daily(
     set_write_intent(session, False)
     bars: dict[str, _Bars] = {}
     for sym in order:
-        b, why = _load_bars(session, sym, on, cfg.source)
+        b, why = _load_bars(session, sym, previous, on, cfg.source)
         if b is None:
             if why == "stale":
                 result.stale += 1
