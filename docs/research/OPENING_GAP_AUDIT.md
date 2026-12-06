@@ -47,6 +47,43 @@ The aggregate adds potentially overlapping single-symbol trades with no
 shared cash constraint. It cannot establish portfolio return, drawdown or
 out-of-sample profitability.
 
+## Cash-constrained follow-up
+
+The existing funded replay ran over the same dates and stored scopes with
+$10,000 simulated cash, a 5% position cap, 20% sector cap, 60% gross exposure
+cap and whole shares. It has its own entry and risk rules. Its stress case
+adds $0.005 per share with a $1 order minimum to 10 bps slippage and half a
+10 bps spread. The benchmark holds SPY at each portfolio's mean exposure,
+keeps the rest in cash at zero interest and assumes frictionless rebalancing.
+
+| Replay scope | Base return | Stress return | Stress exposure-matched SPY | Stress max drawdown |
+| --- | ---: | ---: | ---: | ---: |
+| Short swing, 24 symbols | +0.69% | −0.36% | +1.33% | 1.37% |
+| Medium swing, same 24 symbols | +0.95% | −0.03% | +1.71% | 1.58% |
+| Medium swing, 150 symbols | +4.18% | +1.47% | +2.34% | 2.41% |
+
+The 150-symbol medium portfolio beat its exposure-matched reference under
+base costs (+2.77% benchmark). Under stress it trailed by 0.87 percentage
+points and drew down 2.41% versus 2.30% for the reference. Sector metadata
+are current and the universe contains surviving symbols. Dividend records
+were available for 23 of 150 symbols, and the replay lacks point-in-time
+earnings exclusions. The results identify the wide-medium book as a
+candidate for further comparison. The data establish no stress-tested edge
+over the passive reference.
+
+Run `funded_replay_report.py` for the stored snapshot with the same date
+range, strategy and fixed cost cases. For the 150-symbol scope:
+
+```sh
+uv run python scripts/funded_replay_report.py /path/to/local/snapshot.sqlite \
+  --snapshot-id 11 --strategy trend_continuation.medium_swing \
+  --since 2024-09-09 --until 2025-09-05 --cost-scenarios
+```
+
+Use snapshot 3 for the 24-symbol scope and the corresponding `short_swing`
+or `medium_swing` key. Snapshot IDs refer to the database used for this
+audit. Check the stored scope before reusing an ID in another database.
+
 ## Reproduce
 
 ```sh
