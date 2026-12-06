@@ -40,9 +40,11 @@ from signalforge.data.adapters.base import (
     LatencyCategory,
     Provenance,
 )
-from signalforge.data.calendar import BAR_MINUTES
+from signalforge.data.calendar import BAR_MINUTES, sessions
 from signalforge.killswitch import ensure_not_engaged
+from signalforge.observability import get_logger
 
+_log = get_logger("massive")
 _BASE_URL = "https://api.massive.com"
 _SYMBOL_RE = re.compile(r"[A-Z][A-Z0-9.-]{0,14}")
 # Basic plan: 5 requests/minute. Pace conservatively, including between symbols.
@@ -236,8 +238,12 @@ class MassiveAdapter:
             )
             bars: list[DailyBar] = []
             seen: set[date] = set()
+            regular_sessions = set(sessions(start, stop))
             for row in payload.get("results", []):
                 day = datetime.fromtimestamp(row["t"] / 1000, ZoneInfo("America/New_York")).date()
+                if start <= day <= stop and day not in regular_sessions:
+                    _log.warning("massive.daily_off_calendar", symbol=symbol, session=str(day))
+                    continue
                 o, hi, lo, c, v = (float(row[k]) for k in ("o", "h", "l", "c", "v"))
                 if (
                     not all(math.isfinite(x) for x in (o, hi, lo, c, v))
