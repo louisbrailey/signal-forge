@@ -6,11 +6,11 @@ Registry replacement and heartbeat publication share a lock to fence cutovers.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -194,6 +194,10 @@ def load_registry(path: Path) -> dict[str, Any]:
 
 @contextmanager
 def registry_lock(path: Path) -> Iterator[None]:
+    if sys.platform == "win32":
+        raise OSError("Study registry updates require macOS or Linux")
+    import fcntl
+
     fd = os.open(lock_path(path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "a") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)

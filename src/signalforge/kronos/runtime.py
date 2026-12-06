@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import selectors
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -32,7 +32,9 @@ KronosError = KronosUnavailable
 
 def runtime_status() -> dict[str, Any]:
     return {
-        "configured": PYTHON.is_file() and (HOME / "model/kronos.py").is_file(),
+        "configured": (
+            sys.platform != "win32" and PYTHON.is_file() and (HOME / "model/kronos.py").is_file()
+        ),
         "configuration_only": True,
         "offline": True,
     }
@@ -55,6 +57,8 @@ def environment() -> dict[str, str]:
 
 def run_worker(payload: bytes, cancelled: Callable[[], bool] | None = None) -> bytes:
     """Cap combined stdout/stderr while streaming; kill/reap on every failure."""
+    if sys.platform == "win32":
+        raise KronosUnavailable("Local Kronos inference requires macOS or Linux")
     process = subprocess.Popen(  # noqa: S603
         [str(PYTHON), "-I", str(Path(__file__).with_name("worker.py")), str(HOME)],
         stdin=subprocess.PIPE,
@@ -123,8 +127,12 @@ def infer(
         resolved = normalise_mode(mode)
     except ValueError:
         raise KronosError("Invalid inference mode") from None
+    if sys.platform == "win32":
+        raise KronosUnavailable("Local Kronos inference requires macOS or Linux")
     if not runtime_status()["configured"]:
         raise KronosError("Cached local Kronos runtime is unavailable")
+    import fcntl
+
     payload = json.dumps(
         {"history": history, "dates": dates, "mode": resolved}, allow_nan=False
     ).encode()

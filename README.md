@@ -73,6 +73,9 @@ explicitly disclosed in the operations guide and dashboard.
 - [`uv`](https://docs.astral.sh/uv/) — manages Python 3.12 and the virtualenv
 - No Node, Docker, Postgres, or Redis for Phase 1
 
+For an offline dashboard and scenario analysis on Windows, see the
+[Windows preview setup](docs/DEPLOYMENT.md#windows-preview).
+
 ## Quick start
 
 ```bash

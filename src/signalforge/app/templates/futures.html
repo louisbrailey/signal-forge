@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "_scenario_inputs.html" import number_input, choice_input %}
+{% block title %}Futures · Signal Forge{% endblock %}
+{% block content %}
+<h1 class="text-xl font-semibold">Futures round-trip scenario</h1>
+<p class="mt-2 text-sm text-slate-600 dark:text-slate-300">Model an outright CME equity-index futures position using hypothetical prices and your own fee and slippage assumptions. Use prices from the same delivery month.</p>
+
+<form method="get" action="/futures" class="mt-4 grid gap-3 rounded border border-slate-300 p-4 text-sm dark:border-slate-700 sm:grid-cols-2 xl:grid-cols-3">
+  {{ choice_input('product', 'Contract root', inputs.product, products) }}
+  {{ choice_input('side', 'Direction', inputs.side, ['long', 'short']) }}
+  {{ number_input('contracts', 'Contracts', inputs.contracts, 1, 1, 100) }}
+  {{ number_input('entry', 'Entry reference price', inputs.entry, '0.01', '0.01', 1000000) }}
+  {{ number_input('exit', 'Exit reference price', inputs.exit, '0.01', '0.01', 1000000) }}
+  {{ number_input('round_trip_fees', 'Round-trip fees per contract ($)', inputs.round_trip_fees, '0.0001', 0, 1000) }}
+  {{ number_input('slippage_ticks_per_side', 'Slippage per side (ticks)', inputs.slippage_ticks_per_side, 1, 0, 1000) }}
+  {{ number_input('adverse_ticks', 'Adverse move to stress (ticks)', inputs.adverse_ticks, 1, 1, 100000) }}
+  {{ number_input('loss_budget', 'Available loss budget ($, optional)', inputs.loss_budget, '0.01', 0, 10000000, required=false) }}
+  <div class="self-end"><button class="rounded bg-indigo-600 px-3 py-1.5 text-white">Calculate P&amp;L</button></div>
+</form>
+
+{% if error %}<p role="alert" class="mt-4 text-sm text-red-700 dark:text-red-300">{{ error }}</p>{% endif %}
+<section aria-label="Contract exposure and P&amp;L" class="mt-4 rounded border border-slate-300 p-4 dark:border-slate-700">
+  <h2 class="font-semibold">{{ inputs.product }} contract exposure</h2>
+  <p class="mt-1 text-sm">{{ spec.tick_size }} points per tick · ${{ '%.2f' | format(spec.tick_value) }} per tick · ${{ '%.2f' | format(spec.dollars_per_point) }} per point per contract</p>
+  {% if result %}
+  <dl class="mt-3 grid grid-cols-2 gap-3 text-sm lg:grid-cols-4">
+    <div><dt>Entry notional</dt><dd class="font-mono">${{ '{:,.2f}'.format(result.notional) }}</dd></div>
+    <div><dt>Favorable move (ticks)</dt><dd class="font-mono">{{ '%+d' | format(result.favorable_ticks) }}</dd></div>
+    <div><dt>Gross P&amp;L</dt><dd class="font-mono">${{ '%+.2f' | format(result.gross_pnl) }}</dd></div>
+    <div><dt>Net P&amp;L</dt><dd class="font-mono">${{ '%+.2f' | format(result.net_pnl) }}</dd></div>
+    <div><dt>Round-trip fees</dt><dd class="font-mono">${{ '%.2f' | format(result.fees) }}</dd></div>
+    <div><dt>Round-trip slippage</dt><dd class="font-mono">${{ '%.2f' | format(result.slippage) }}</dd></div>
+    <div><dt>Minimum favorable ticks to cover costs</dt><dd class="font-mono">{{ result.break_even_ticks }}</dd></div>
+  </dl>
+  {% endif %}
+</section>
+{% if result %}
+<section aria-label="Adverse futures scenario" class="mt-4 rounded border border-slate-300 p-4 dark:border-slate-700">
+  <h2 class="font-semibold">{{ inputs.adverse_ticks }}-tick adverse move</h2>
+  <dl class="mt-2 grid grid-cols-2 gap-3 text-sm lg:grid-cols-3">
+    <div><dt>Stressed loss after costs</dt><dd class="font-mono">${{ '{:,.2f}'.format(result.stressed_loss) }}</dd></div>
+    {% if result.stressed_budget_remaining is not none %}
+    <div><dt>Budget after stressed loss</dt><dd class="font-mono">${{ '{:+,.2f}'.format(result.stressed_budget_remaining) }}</dd></div>
+    <div><dt>Whole contracts within this stress budget</dt><dd class="font-mono">{{ result.contracts_within_stress_budget }}</dd></div>
+    {% endif %}
+  </dl>
+  <p class="mt-3 text-sm text-slate-600 dark:text-slate-300">This is a single-price shock with your fee and slippage assumptions. Actual losses can be larger. Margin, liquidation, contract rolls, and funded-account rules require separate checks.</p>
+</section>
+{% endif %}
+<p class="mt-2 text-sm"><a class="text-indigo-700 underline dark:text-indigo-300" href="https://www.cmegroup.com/markets/equities/sp-500-and-nasdaq-100-futures.html">CME contract specifications</a></p>
+{% endblock %}

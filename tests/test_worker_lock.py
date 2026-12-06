@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from signalforge.worker_lock import WorkerAlreadyRunning, acquire_worker_lock, lock_path
+from tests.support import run_python
 
 
 def test_second_worker_is_refused_until_the_first_releases(isolated_data_dir: Path) -> None:
@@ -18,6 +20,31 @@ def test_second_worker_is_refused_until_the_first_releases(isolated_data_dir: Pa
     first.release()
     second = acquire_worker_lock()
     second.release()
+
+
+def test_worker_lock_excludes_another_process(isolated_data_dir: Path) -> None:
+    check = """
+from signalforge.worker_lock import WorkerAlreadyRunning, acquire_worker_lock, worker_lock_holder
+
+try:
+    worker = acquire_worker_lock()
+except WorkerAlreadyRunning:
+    print(worker_lock_holder())
+else:
+    worker.release()
+    print('acquired')
+"""
+    first = acquire_worker_lock()
+    try:
+        refused = run_python(check)
+        assert refused.returncode == 0, refused.stderr
+        assert refused.stdout.strip() == str(os.getpid())
+    finally:
+        first.release()
+
+    acquired = run_python(check)
+    assert acquired.returncode == 0, acquired.stderr
+    assert acquired.stdout.strip() == "acquired"
 
 
 def test_run_scheduler_refuses_to_start_when_the_lock_is_held(

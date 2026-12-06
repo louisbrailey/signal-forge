@@ -319,12 +319,19 @@ def candidate_context(session: Session, candidate_id: int) -> dict[str, Any] | N
     }
 
 
-def _payoff_svg(points: list[tuple[float, float]], w: int = 520, h: int = 180) -> str:
-    """Payoff chart: x = underlying price, y = P&L. Zero line drawn."""
+def option_payoff_svg(
+    points: list[tuple[float, float]],
+    w: int = 520,
+    h: int = 180,
+    *,
+    modeled: list[tuple[float, float]] | None = None,
+) -> str:
+    """Payoff chart with a shared zero line and scale for the optional modeled curve."""
     if len(points) < 2:
         return ""
-    xs = [p[0] for p in points]
-    ys = [p[1] for p in points]
+    all_points = points + (modeled or [])
+    xs = [p[0] for p in all_points]
+    ys = [p[1] for p in all_points]
     xlo, xhi = min(xs), max(xs)
     ylo, yhi = min([*ys, 0.0]), max([*ys, 0.0])
     xspan = (xhi - xlo) or 1.0
@@ -337,13 +344,22 @@ def _payoff_svg(points: list[tuple[float, float]], w: int = 520, h: int = 180) -
         return h - ((y - ylo) / yspan * (h - 16) + 8)
 
     line = " ".join(f"{px(x):.1f},{py(y):.1f}" for x, y in points)
+    model_line = ""
+    if modeled:
+        model_points = " ".join(f"{px(x):.1f},{py(y):.1f}" for x, y in modeled)
+        model_line = (
+            '<polyline fill="none" stroke="#b45309" stroke-width="2" stroke-dasharray="5 3" '
+            f'points="{model_points}"/>'
+        )
+    label = "option payoff at expiry and modeled P&L" if modeled else "option payoff at expiry"
     zero_y = py(0.0)
     return (
         f'<svg viewBox="0 0 {w} {h}" width="100%" height="{h}" role="img" '
-        f'aria-label="option payoff at expiry">'
+        f'aria-label="{label}">'
         f'<line x1="0" y1="{zero_y:.1f}" x2="{w}" y2="{zero_y:.1f}" stroke="#94a3b8" '
         f'stroke-dasharray="3 3" stroke-width="1"/>'
         f'<polyline fill="none" stroke="currentColor" stroke-width="2" points="{line}"/>'
+        f"{model_line}"
         f"</svg>"
     )
 
@@ -485,7 +501,7 @@ def options_context(
             "strike": ref_strike,
             "premium": ref_prem,
             "result": res,
-            "payoff_svg": _payoff_svg(payoff_pts),
+            "payoff_svg": option_payoff_svg(payoff_pts),
             "decay": decay,
         },
         "risk_warnings": _OPT_RISK_WARNINGS,

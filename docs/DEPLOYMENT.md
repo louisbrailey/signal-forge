@@ -62,3 +62,40 @@ docker compose down           # stop; data persists in the named volumes
   narrative — never entries, exits, sizing, probability, ranking, or risk.
 - Every recommendation and Discord message carries
   `Research signal only — no order was placed.`
+
+## Windows preview
+
+The native Windows preview runs the authenticated dashboard against a dedicated,
+synthetic SQLite database in `%LOCALAPPDATA%\SignalForge\WindowsPreview`.
+Set it up from the repository root in PowerShell using `uv` on `PATH`.
+
+```powershell
+uv sync --frozen --extra llm
+$env:SIGNALFORGE_DATA_DIR = Join-Path $env:LOCALAPPDATA 'SignalForge/WindowsPreview'
+$env:DATABASE_URL = 'sqlite+pysqlite:///' + (Join-Path $env:SIGNALFORGE_DATA_DIR 'signalforge.sqlite')
+$env:MARKET_DATA_PROVIDER = 'fixture'
+uv run alembic upgrade head
+uv run signalforge seed
+& ./deploy/windows/start-preview.ps1
+```
+
+Open [the local dashboard](http://127.0.0.1:8788) and register the preview's
+single account on first use. `/readyz` checks the database revision. The
+launcher binds to loopback, uses synthetic data, and keeps the scheduler off.
+Run the seed command only for the preview database. Kronos inference, study
+registry publication, and launchd collectors still require their original
+platform support.
+
+### Bring over the Mac state
+
+Use SQLite's online `.backup` command for the operating database and each study
+database. Record the SHA-256 and `PRAGMA quick_check` result for each snapshot on
+the Mac, then verify both on the PC before opening a copy. Stage the snapshots
+outside the preview directory and preserve the originals. Transfer the matching
+study manifests and frozen release commits with the snapshots. Export unpublished
+Git refs and worktree changes from the Mac separately. Supply provider credentials
+locally on Windows through the application's supported settings.
+
+Keep the Mac as the sole scheduler and study writer while inspecting the copied
+data. A scheduler or collector cutover requires checking the source revision,
+database revision, provider access, and study paths before starting the new writer.

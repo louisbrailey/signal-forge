@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% from "_scenario_inputs.html" import number_input, choice_input %}
+{% block title %}Option spreads · Signal Forge{% endblock %}
+{% block content %}
+<h1 class="text-xl font-semibold">Vertical spread analysis</h1>
+<p class="mt-2 text-sm text-slate-600 dark:text-slate-300">Compare expiration payoff with modeled P&amp;L across underlying prices. Both legs share an expiry and use 100 shares per contract. Enter a positive debit or negative credit per share.</p>
+
+<form method="get" action="/options/spreads" class="mt-4 grid gap-3 rounded border border-slate-300 p-4 text-sm dark:border-slate-700 sm:grid-cols-2 xl:grid-cols-3">
+  {{ choice_input('right', 'Option type', inputs.right, ['call', 'put']) }}
+  {{ number_input('spot', 'Underlying price', inputs.spot, '0.01', '0.01', 1000000) }}
+  {{ number_input('long_strike', 'Long strike', inputs.long_strike, '0.01', '0.01', 1000000) }}
+  {{ number_input('short_strike', 'Short strike', inputs.short_strike, '0.01', '0.01', 1000000) }}
+  {{ number_input('net_debit', 'Net debit or credit per share ($)', inputs.net_debit, '0.01', -1000000, 1000000) }}
+  {{ number_input('contracts', 'Number of spreads', inputs.contracts, 1, 1, 100) }}
+  {{ number_input('round_trip_fee', 'Round-trip fees per spread ($)', inputs.round_trip_fee, '0.01', 0, 1000) }}
+  {{ number_input('days_remaining', 'Scenario days to expiry', inputs.days_remaining, 1, 0, 3650) }}
+  {{ number_input('iv_pct', 'Scenario implied volatility (%)', inputs.iv_pct, '0.01', '0.01', 500) }}
+  {{ number_input('risk_free_rate_pct', 'Annual risk-free rate (%)', inputs.risk_free_rate_pct, '0.01', -5, 25) }}
+  {{ number_input('dividend_yield_pct', 'Annual dividend yield (%)', inputs.dividend_yield_pct, '0.01', 0, 25) }}
+  <div class="self-end"><button class="rounded bg-indigo-600 px-3 py-1.5 text-white">Analyze spread</button></div>
+</form>
+
+{% if error %}<p role="alert" class="mt-4 text-sm text-red-700 dark:text-red-300">{{ error }}</p>{% endif %}
+{% if result %}
+<section aria-label="Spread payoff and sensitivities" class="mt-4 rounded border border-slate-300 p-4 dark:border-slate-700">
+  <dl class="grid grid-cols-2 gap-3 text-sm lg:grid-cols-4">
+    <div><dt>Best expiration P&amp;L</dt><dd class="font-mono">${{ '%+.2f' | format(result.best_expiry_pnl) }}</dd></div>
+    <div><dt>Maximum expiration loss</dt><dd class="font-mono">${{ '%.2f' | format(result.max_expiry_loss) }}</dd></div>
+    <div><dt>Expiration break-even</dt><dd class="font-mono">{{ '%.2f' | format(result.break_even) if result.break_even is not none else 'No positive payoff after fees' }}</dd></div>
+    <div><dt>Modeled P&amp;L at spot</dt><dd class="font-mono">${{ '%+.2f' | format(result.modeled_pnl_at_spot) }}</dd></div>
+    <div><dt>Delta ($ per $1 move)</dt><dd class="font-mono">{{ '%+.2f' | format(result.delta) }}</dd></div>
+    <div><dt>Gamma (delta change per $1 move)</dt><dd class="font-mono">{{ '%+.2f' | format(result.gamma) }}</dd></div>
+    <div><dt>Theta ($ per calendar day)</dt><dd class="font-mono">{{ '%+.2f' | format(result.theta_per_day) }}</dd></div>
+    <div><dt>Vega ($ per IV point)</dt><dd class="font-mono">{{ '%+.2f' | format(result.vega_per_vol_point) }}</dd></div>
+  </dl>
+  <figure class="mt-4">
+    <div class="text-sky-700 dark:text-sky-300">{{ payoff_svg | safe }}</div>
+    <div class="flex justify-between font-mono text-xs">
+      <span>{{ '%.2f' | format(result.expiry_curve[0][0]) }}</span>
+      <span>Underlying price</span>
+      <span>{{ '%.2f' | format(result.expiry_curve[-1][0]) }}</span>
+    </div>
+    <figcaption class="mt-2 text-sm">Solid blue shows expiration P&amp;L. Dashed amber shows modeled P&amp;L. The gray line marks zero.</figcaption>
+  </figure>
+</section>
+{% endif %}
+<p class="mt-3 text-sm text-slate-600 dark:text-slate-300">The Black–Scholes model uses the same volatility for both legs and assumes European exercise and a continuous dividend yield. Early assignment, exercise costs, and bid–ask slippage can change realized results.</p>
+{% endblock %}
