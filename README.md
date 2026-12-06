@@ -58,6 +58,10 @@ unknown legacy provenance stays unknown. To inspect an existing SQLite database
 without modifying it, use
 `PYTHONPATH=src uv run python scripts/strategy_evidence_audit.py /path/to/signalforge.sqlite`.
 
+The [opening-gap audit](docs/research/OPENING_GAP_AUDIT.md) measures how
+invalid opening fills affected trend backtests and documents how to reproduce
+the legacy and corrected replay side by side.
+
 See [Paper Operations](docs/PAPER_OPERATIONS.md) for current startup and monitoring,
 and the [October 2 verification report](reports/PAPER_RELEASE_2026-10-02.md) for
 observed trades, Kronos comparisons, checks and remaining limitations.
