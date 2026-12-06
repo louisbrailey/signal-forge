@@ -88,6 +88,23 @@ def test_leakage_detector_flags_a_future_reading_feature() -> None:
         assert_no_lookahead(leaky, series)
 
 
+@pytest.mark.parametrize(("prefix_value", "full_value"), [(float("nan"), 1.0), (1.0, float("nan"))])
+def test_leakage_detector_flags_changes_in_feature_availability(
+    uptrend_with_dips: PriceSeries, prefix_value: float, full_value: float
+) -> None:
+    def feature(series: PriceSeries, t: int) -> float:
+        return prefix_value if len(series) == t + 1 else full_value
+
+    with pytest.raises(LookaheadDetected, match="t=5"):
+        assert_no_lookahead(feature, uptrend_with_dips, indices=[5])
+
+
+def test_leakage_detector_allows_identically_unavailable_features(
+    uptrend_with_dips: PriceSeries,
+) -> None:
+    assert_no_lookahead(lambda _series, _t: float("nan"), uptrend_with_dips, indices=[5])
+
+
 def test_walkforward_reports_is_and_oos_separately(uptrend_with_dips: PriceSeries) -> None:
     def buy_dip(s: PriceSeries, t: int) -> EntrySignal | None:
         if s.close[-1] / s.close[-2] - 1 < -0.02:
