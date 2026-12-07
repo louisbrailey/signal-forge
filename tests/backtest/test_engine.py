@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+import pytest
+
+from signalforge.backtest.costs import CostModel
 from signalforge.backtest.engine import EntrySignal, run_backtest
 from signalforge.data.series import PriceSeries
 from signalforge.domain import Direction
+from signalforge.research.opening_bracket import run_opening_bracket_replay
 
 
 def buy_the_dip(series: PriceSeries, t: int) -> EntrySignal | None:
@@ -116,3 +120,50 @@ def test_signal_only_sees_history() -> None:
 
     run_backtest(series, spy, warmup=3)
     assert seen and max(seen) < len(series)
+
+
+@pytest.mark.parametrize(
+    ("direction", "stop", "target", "opening", "through_stop"),
+    [
+        (Direction.LONG, 90.0, 110.0, 85.0, True),
+        (Direction.SHORT, 110.0, 90.0, 115.0, True),
+        (Direction.LONG, 90.0, 110.0, 115.0, False),
+        (Direction.SHORT, 110.0, 90.0, 85.0, False),
+        (Direction.LONG, 90.0, 110.0, 109.99, False),
+    ],
+)
+def test_opening_bracket_replay_skips_invalid_entries(
+    direction: Direction, stop: float, target: float, opening: float, through_stop: bool
+) -> None:
+    series = _series("GAP", [100.0, 100.0, opening, 100.0, 100.0])
+
+    def signal(visible: PriceSeries, t: int) -> EntrySignal | None:
+        assert len(visible) == t + 1
+        return EntrySignal(direction, stop, 1, target) if t == 1 else None
+
+    legacy = run_backtest(series, signal, warmup=1)
+    checked, skipped = run_opening_bracket_replay(
+        series, signal, cost_model=CostModel(), spread_bps=5.0, warmup=1
+    )
+
+    assert len(legacy.trades) == 1
+    if through_stop:
+        assert legacy.trades[0].exit_reason == "stop"
+        assert legacy.trades[0].pnl_r > 0
+    assert checked.trades == []
+    assert skipped == 1
+
+
+def test_opening_bracket_replay_retains_valid_entries_without_a_target() -> None:
+    series = _series("VALID", [100.0, 100.0, 100.0, 101.0, 102.0])
+
+    def signal(_series: PriceSeries, t: int) -> EntrySignal | None:
+        return EntrySignal(Direction.LONG, 90.0, 1) if t == 1 else None
+
+    legacy = run_backtest(series, signal, warmup=1)
+    checked, skipped = run_opening_bracket_replay(
+        series, signal, cost_model=CostModel(), spread_bps=5.0, warmup=1
+    )
+    assert len(checked.trades) == 1
+    assert checked == legacy
+    assert skipped == 0
