@@ -10,6 +10,7 @@ same value both times. If it does not, it is reading bars after ``t``.
 from __future__ import annotations
 
 from collections.abc import Callable
+from math import isclose, isnan
 
 from signalforge.data.series import PriceSeries
 
@@ -32,9 +33,9 @@ def assert_no_lookahead(
     for t in check:
         truncated = feature_fn(series.head(t), t)
         full = feature_fn(series, t)
-        if truncated != truncated:  # NaN
+        if isnan(truncated) and isnan(full):
             continue
-        if abs(truncated - full) > tol:
+        if not isclose(truncated, full, rel_tol=0.0, abs_tol=tol):
             raise LookaheadDetected(
                 f"feature at t={t} changed from {truncated!r} to {full!r} when future "
                 "bars were revealed — it is reading the future"
