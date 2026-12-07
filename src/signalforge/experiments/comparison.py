@@ -12,9 +12,10 @@ import math
 import sqlite3
 import sys
 from dataclasses import asdict
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Engine, Table, create_engine, event, func, select, text
 from sqlalchemy.orm import Session
@@ -22,17 +23,20 @@ from sqlalchemy.orm import Session
 from signalforge.data.calendar import last_closed_session, rth_bounds_utc, sessions
 from signalforge.db.base import Base
 from signalforge.db.models import (
+    AuditLog,
     Candidate,
     Instrument,
+    JobRun,
     OHLCVDaily,
     PaperAccount,
     PaperFill,
     PaperOrder,
     PaperPosition,
+    PaperTrade,
     ScanRun,
     StrategyVersion,
 )
-from signalforge.domain import Direction, Horizon, QualityGate, StrategyStatus
+from signalforge.domain import Direction, Horizon, PaperDecision, QualityGate, StrategyStatus
 from signalforge.killswitch import ensure_not_engaged
 from signalforge.kronos.shadow import forecast, inputs
 from signalforge.paper.auto_simulate import _has_open_position, accepted_today, max_per_day
@@ -45,10 +49,104 @@ from signalforge.research.approval_scope import (
 from signalforge.settings_store import effective_research_config, set_setting
 
 PROTOCOL = "kronos-comparison-v1"
+NY_EVENING_PROTOCOL = "kronos-comparison-ny-evening-v1"
+NY_EVENING_CLOSE = time(22)
+NEW_YORK = ZoneInfo("America/New_York")
 ARMS = ("baseline", "filtered", "matched")
 NOTICE = "Research signal only — no order was placed."
 ROOT = Path(__file__).resolve().parents[3]
 PARENTS = {"candidate", "instrument", "scan_run", "strategy_version", "strategy", "data_snapshot"}
+
+
+def collection_window_open(manifest: dict[str, Any], origin: date, now: datetime) -> bool:
+    """Apply the study's frozen deadline, expressed on its actual market date."""
+    if manifest["protocol"] == PROTOCOL:
+        return now.astimezone(UTC).date() == origin
+    if manifest["protocol"] != NY_EVENING_PROTOCOL:
+        raise ValueError("Unknown comparison protocol")
+    bounds = rth_bounds_utc(origin)
+    deadline = datetime.combine(origin, NY_EVENING_CLOSE, NEW_YORK)
+    return bounds is not None and bounds[1] <= now < deadline
+
+
+def approved_scan_evidence(
+    session: Session, manifest: dict[str, Any], origin: date, now: datetime
+) -> dict[str, Any]:
+    """Recognize one complete, audited source scan for this horizon and session."""
+    bounds = rth_bounds_utc(origin)
+    assert bounds is not None
+    close = max(bounds[1], datetime.fromisoformat(manifest["frozen_at"]))
+    day = str(origin)
+    job = session.scalar(
+        select(JobRun)
+        .where(
+            JobRun.name.in_(("approved_scope_scan", "catchup_approved_scope_scan")),
+            JobRun.started_at >= close,
+        )
+        .order_by(JobRun.started_at.desc(), JobRun.id.desc())
+        .limit(1)
+    )
+    if job is None:
+        return {"status": "waiting_for_completed_approved_scan", "day": day}
+    if (
+        job.status != "ok"
+        or job.finished_at is None
+        or not (close <= job.started_at <= job.finished_at <= now)
+    ):
+        return {"status": "waiting_for_successful_scan_job", "day": day}
+    audits = session.scalars(
+        select(AuditLog)
+        .where(
+            AuditLog.action == "approved_scope_scan.completed",
+            AuditLog.actor == "scheduler",
+            AuditLog.ts >= job.started_at,
+            AuditLog.ts <= job.finished_at,
+        )
+        .order_by(AuditLog.ts.desc())
+        .limit(32)
+    )
+    for audit in audits:
+        payload = audit.after_json
+        if not isinstance(payload, dict) or payload.get("readiness_enforced") is not True:
+            continue
+        covered: set[str] = set()
+        scan_ids: list[int] = []
+        for item in payload.get("runs", []):
+            if not isinstance(item, dict) or item.get("horizon") != manifest["horizon"]:
+                continue
+            versions = item.get("strategy_version_ids")
+            scan_id = item.get("scan_run_id")
+            if (
+                item.get("source") != "massive"
+                or not isinstance(versions, list)
+                or not versions
+                or any(type(v) is not int for v in versions)
+                or type(scan_id) is not int
+            ):
+                continue
+            scan = session.get(ScanRun, scan_id)
+            if (
+                scan is None
+                or scan.dataset_snapshot_id != item.get("dataset_snapshot_id")
+                or scan.source != "massive"
+                or scan.horizon.value != manifest["horizon"]
+                or scan.finished_at is None
+                or not close <= scan.started_at <= scan.finished_at <= audit.ts
+            ):
+                continue
+            covered.update(str(v) for v in versions)
+            scan_ids.append(scan.id)
+        if set(manifest["versions"]).issubset(covered):
+            if manifest["protocol"] == NY_EVENING_PROTOCOL:
+                _verify_source_approval(session, manifest)
+            return {
+                "status": "ready",
+                "day": day,
+                "job_id": job.id,
+                "audit_id": audit.id,
+                "scan_ids": scan_ids,
+            }
+    return {"status": "waiting_for_completed_approved_scan", "day": day}
 
 
 def digest(value: Any) -> str:
@@ -83,6 +181,7 @@ def code_hash() -> str:
             ROOT / "uv.lock",
             ROOT / "pyproject.toml",
             ROOT / "scripts/kronos_comparison.py",
+            ROOT / "scripts/kronos_comparison_collect.py",
             ROOT / "docs/KRONOS-COMPARISON-PLAN.md",
             ROOT / "src/signalforge/domain.py",
             ROOT / "src/signalforge/settings_store.py",
@@ -128,12 +227,26 @@ def _scopes_hash(session: Session, version: int) -> str:
     )
 
 
+def _verify_source_approval(session: Session, manifest: dict[str, Any]) -> None:
+    for key, spec_hash in manifest["versions"].items():
+        version = session.get(StrategyVersion, int(key))
+        if (
+            version is None
+            or version.status != StrategyStatus.PAPER_APPROVED
+            or version.strategy.status != StrategyStatus.PAPER_APPROVED
+            or digest(version.spec_json) != spec_hash
+            or _scopes_hash(session, version.id) != manifest["approval_scopes"][key]
+        ):
+            raise ValueError("Approval evidence changed; new experiment required")
+
+
 def freeze(
     source: Path,
     directory: Path,
     model_roots: list[Path],
     *,
     horizon: Horizon = Horizon.SHORT_SWING,
+    protocol: str = PROTOCOL,
 ) -> dict[str, Any]:
     """Create once; no inference and no historical outcomes are evaluated."""
     if horizon not in (Horizon.SHORT_SWING, Horizon.MEDIUM_SWING):
@@ -164,13 +277,20 @@ def freeze(
     if not versions:
         raise ValueError("No approved strategy versions for this horizon")
     frozen_at = datetime.now(UTC)
+    if protocol not in (PROTOCOL, NY_EVENING_PROTOCOL):
+        raise ValueError("Unknown comparison protocol")
+    start_date = frozen_at.date()
+    if protocol == NY_EVENING_PROTOCOL:
+        if cfg.execution.enabled:
+            raise ValueError("Comparison source execution must be disabled")
+        start_date = frozen_at.astimezone(NEW_YORK).date() + timedelta(days=1)
     study_days = [
         d
-        for d in sessions(frozen_at.date(), frozen_at.date() + timedelta(days=500))
+        for d in sessions(start_date, start_date + timedelta(days=500))
         if (bounds := rth_bounds_utc(d)) is not None and bounds[1] > frozen_at
     ][:252]
     manifest = {
-        "protocol": PROTOCOL,
+        "protocol": protocol,
         "horizon": horizon.value,
         "frozen_at": frozen_at.isoformat(),
         "study_days": [str(d) for d in study_days],
@@ -258,9 +378,9 @@ def freeze(
                             name=_account_name(int(version), arm), initial_cash=10000, cash=10000
                         )
                     )
-            set_setting(s, "research_overrides", manifest["config"], actor=PROTOCOL)
-            set_setting(s, "alerts_enabled", False, actor=PROTOCOL)
-            set_setting(s, "auto_simulate_qualified_signals", False, actor=PROTOCOL)
+            set_setting(s, "research_overrides", manifest["config"], actor=protocol)
+            set_setting(s, "alerts_enabled", False, actor=protocol)
+            set_setting(s, "auto_simulate_qualified_signals", False, actor=protocol)
     finally:
         engine.dispose()
     dbpath.chmod(0o600)
@@ -278,7 +398,7 @@ def open_books(directory: Path) -> tuple[Engine, dict[str, Any]]:
             c.execute("SELECT payload FROM comparison_manifest WHERE id=1").fetchone()[0]
         )
     expected = manifest.pop("hash")
-    if expected != digest(manifest) or manifest["protocol"] != PROTOCOL:
+    if expected != digest(manifest) or manifest["protocol"] not in (PROTOCOL, NY_EVENING_PROTOCOL):
         raise ValueError("Manifest mismatch")
     manifest["hash"] = expected
     if path.resolve() == Path(manifest["source"]).resolve():
@@ -437,10 +557,34 @@ def _cancelled(manifest: dict[str, Any]) -> bool:
     return False
 
 
+def _accepted_for_session(
+    session: Session, account_id: int, now: datetime, origin: date, *, evening: bool
+) -> int:
+    if not evening:
+        return accepted_today(session, account_id, now)
+    start = datetime.combine(origin, time.min, NEW_YORK).astimezone(UTC)
+    end = datetime.combine(origin + timedelta(days=1), time.min, NEW_YORK).astimezone(UTC)
+    return int(
+        session.scalar(
+            select(func.count())
+            .select_from(PaperTrade)
+            .where(
+                PaperTrade.account_id == account_id,
+                PaperTrade.decision == PaperDecision.ACCEPTED,
+                PaperTrade.created_at >= start,
+                PaperTrade.created_at < end,
+            )
+        )
+        or 0
+    )
+
+
 def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
     """Resume at most one closed session; never backfill missed decisions."""
     ensure_not_engaged()
     engine, manifest = open_books(directory)
+    protocol = manifest["protocol"]
+    evening = protocol == NY_EVENING_PROTOCOL
     _guard(manifest)
     src_engine = source_engine(Path(manifest["source"]))
     now = datetime.now(UTC)
@@ -450,6 +594,10 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
         engine.dispose()
         src_engine.dispose()
         return {"status": "not_started", "first_session": manifest["study_days"][0]}
+    if evening and not collect and day <= manifest["study_days"][-1]:
+        engine.dispose()
+        src_engine.dispose()
+        raise ValueError("Marks-only cannot replace an enrolled comparison session")
     collect = collect and day <= manifest["study_days"][-1]
     try:
         if (
@@ -460,8 +608,8 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
         with Session(engine) as dst, Session(src_engine) as src:
             pending = dst.scalar(
                 text(
-                    "SELECT day FROM comparison_batch WHERE status != "
-                    "'complete' ORDER BY day LIMIT 1"
+                    "SELECT day FROM comparison_batch WHERE status = "
+                    "'captured' ORDER BY day LIMIT 1"
                 )
             )
             if pending:
@@ -471,10 +619,19 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
             ).first()
             if batch and batch[0] == "complete":
                 return {"status": "already_complete", "day": day}
+            if batch and batch[0] == "missed":
+                return {"status": "missed_collection_window", "day": day}
             if not batch:
                 close = rth_bounds_utc(origin)
                 if close is None or now < close[1]:
                     raise ValueError("No completed origin session")
+                evidence = None
+                if evening and collect:
+                    if not collection_window_open(manifest, origin, now):
+                        return {"status": "missed_collection_window", "day": day}
+                    evidence = approved_scan_evidence(src, manifest, origin, now)
+                    if evidence["status"] != "ready":
+                        return evidence
                 cfg = effective_research_config(src)
                 if (
                     cfg.model_dump(mode="json") != manifest["config"]
@@ -500,7 +657,12 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
                         _snapshot(dst, d)
                 candidates = []
                 histories = {}
-                if collect and origin >= datetime.fromisoformat(manifest["frozen_at"]).date():
+                if collect and (
+                    evening or origin >= datetime.fromisoformat(manifest["frozen_at"]).date()
+                ):
+                    allowed_scan = (
+                        [Candidate.scan_run_id.in_(evidence["scan_ids"])] if evidence else []
+                    )
                     rows = list(
                         src.scalars(
                             select(Candidate)
@@ -517,6 +679,7 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
                                 ScanRun.finished_at <= now,
                                 ScanRun.source == "massive",
                                 Instrument.symbol.in_(cfg.universe),
+                                *allowed_scan,
                             )
                             .order_by(
                                 Candidate.strategy_version_id,
@@ -592,6 +755,10 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
                     "histories": histories,
                     "collect": collect,
                 }
+                if evidence:
+                    if not collection_window_open(manifest, origin, datetime.now(UTC)):
+                        return {"status": "missed_collection_window", "day": day}
+                    payload["approved_scan_evidence"] = evidence
                 _record(
                     dst,
                     "comparison_batch",
@@ -607,24 +774,53 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
             _guard(manifest)
             with Session(engine) as dst:
                 params = {"day": day, "symbol": symbol, "horizon": horizon}
-                clause = "day=:day AND symbol=:symbol AND horizon=:horizon"
                 if dst.execute(
-                    text("SELECT 1 FROM comparison_forecast WHERE " + clause), params  # noqa: S608
+                    text(
+                        "SELECT 1 FROM comparison_forecast"
+                        " WHERE day=:day AND symbol=:symbol AND horizon=:horizon"
+                    ),
+                    params,
                 ).first():
                     continue
                 attempted = dst.execute(
-                    text("SELECT 1 FROM comparison_attempt WHERE " + clause), params  # noqa: S608
+                    text(
+                        "SELECT 1 FROM comparison_attempt"
+                        " WHERE day=:day AND symbol=:symbol AND horizon=:horizon"
+                    ),
+                    params,
                 ).first()
-                if not attempted:
+                window_open = collection_window_open(manifest, origin, datetime.now(UTC))
+                if not attempted and (window_open or not evening):
                     _record(dst, "comparison_attempt", "day,symbol,horizon", (day, symbol, horizon))
                     dst.commit()
                 result = {"status": "missing", "reason": "interrupted_attempt"}
-                if not attempted and datetime.now(UTC).date() == origin:
+                if evening and not window_open:
+                    result["reason"] = "collection_window_elapsed"
+                if not attempted and window_open:
                     try:
-                        result = forecast(
-                            history, symbol, horizon, cancelled=lambda: _cancelled(manifest)
+                        forecast_result = forecast(
+                            history,
+                            symbol,
+                            horizon,
+                            cancelled=lambda: (
+                                _cancelled(manifest)
+                                or (
+                                    evening
+                                    and not collection_window_open(
+                                        manifest, origin, datetime.now(UTC)
+                                    )
+                                )
+                            ),
                         )
-                        result.update(status="complete", completed_at=datetime.now(UTC).isoformat())
+                        completed_at = datetime.now(UTC)
+                        if evening and not collection_window_open(manifest, origin, completed_at):
+                            result = {"status": "missing", "reason": "collection_window_elapsed"}
+                        else:
+                            result = dict(
+                                forecast_result,
+                                status="complete",
+                                completed_at=completed_at.isoformat(),
+                            )
                     except Exception as exc:
                         result = {"status": "missing", "reason": type(exc).__name__}
                 _record(
@@ -646,9 +842,8 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
             ):
                 return {"status": "already_complete", "day": day}
             current = datetime.now(UTC)
-            # Historical API assumes an end-of-UTC-date valuation. Never apply it
-            # after midnight or with observations from later than the decision.
-            late = current.date() != origin or not payload["collect"]
+            # Mark and entry prices use only source bars through the origin.
+            late = not collection_window_open(manifest, origin, current) or not payload["collect"]
             predictions = {
                 r[0]: json.loads(r[1])
                 for r in dst.execute(
@@ -692,7 +887,12 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
                         }
                         if selected and late:
                             decision.update(
-                                status="missed", reason="capture_not_completed_on_origin_date"
+                                status="missed",
+                                reason=(
+                                    "collection_window_elapsed"
+                                    if evening
+                                    else "capture_not_completed_on_origin_date"
+                                ),
                             )
                         elif selected:
                             _guard(manifest)
@@ -707,7 +907,9 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
                                 ):
                                     raise ValueError("open position already exists in this book")
                                 if (
-                                    accepted_today(dst, entry_account.id, current)
+                                    _accepted_for_session(
+                                        dst, entry_account.id, current, origin, evening=evening
+                                    )
                                     >= manifest["max_accepts_per_book_per_day"]
                                 ):
                                     raise ValueError("frozen per-book daily acceptance cap reached")
@@ -717,7 +919,7 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
                                         c["id"],
                                         account_name=name,
                                         as_of=origin,
-                                        actor=PROTOCOL,
+                                        actor=protocol,
                                         note=manifest["hash"],
                                         slippage_bps=3.0,
                                     )
@@ -742,11 +944,19 @@ def _advance(directory: Path, *, collect: bool = True) -> dict[str, Any]:
                             (day, c["id"], arm, json.dumps(decision)),
                         )
             _snapshot(dst, origin)
+            if (
+                evening
+                and not late
+                and not collection_window_open(manifest, origin, datetime.now(UTC))
+            ):
+                raise ValueError("Collection window elapsed before completion")
+            missed = evening and late and payload["collect"]
             dst.execute(
-                text("UPDATE comparison_batch SET status='complete' WHERE day=:day"), {"day": day}
+                text("UPDATE comparison_batch SET status=:status WHERE day=:day"),
+                {"day": day, "status": "missed" if missed else "complete"},
             )
         return {
-            "status": "complete",
+            "status": "missed_collection_window" if missed else "complete",
             "day": day,
             "candidates": len(payload["candidates"]),
             "notice": NOTICE,
@@ -778,7 +988,7 @@ def status(directory: Path) -> dict[str, Any]:
     try:
         with Session(engine) as s:
             return {
-                "protocol": PROTOCOL,
+                "protocol": manifest["protocol"],
                 "manifest_hash": manifest["hash"],
                 "first_session": manifest["study_days"][0],
                 "last_session": manifest["study_days"][-1],

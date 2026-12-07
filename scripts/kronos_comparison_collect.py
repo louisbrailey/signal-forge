@@ -13,15 +13,20 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from signalforge import study_registry as registry
-from signalforge.data.calendar import last_closed_session, rth_bounds_utc
-from signalforge.db.models import AuditLog, JobRun, ScanRun
-from signalforge.experiments.comparison import ROOT, advance, open_books, source_engine
-
-JOBS = ("approved_scope_scan", "catchup_approved_scope_scan")
+from signalforge.data.calendar import last_closed_session
+from signalforge.experiments.comparison import (
+    NY_EVENING_PROTOCOL,
+    ROOT,
+    advance,
+    approved_scan_evidence,
+    collection_window_open,
+    open_books,
+    source_engine,
+)
 
 
 def trigger(directory: Path, now: datetime) -> dict[str, Any]:
@@ -43,7 +48,7 @@ def trigger(directory: Path, now: datetime) -> dict[str, Any]:
                 return {"status": "finalized"}
             pending = books.scalar(
                 text(
-                    "SELECT day FROM comparison_batch WHERE status!='complete' ORDER BY day LIMIT 1"
+                    "SELECT day FROM comparison_batch WHERE status='captured' ORDER BY day LIMIT 1"
                 )
             )
             if pending:
@@ -52,99 +57,26 @@ def trigger(directory: Path, now: datetime) -> dict[str, Any]:
             day = str(origin)
             if day < manifest["study_days"][0]:
                 return {"status": "waiting_for_postclose_window"}
-            if books.scalar(
-                text("SELECT COUNT(*) FROM comparison_batch WHERE day=:day AND status='complete'"),
+            original = books.scalar(
+                text("SELECT status FROM comparison_batch WHERE day=:day"),
                 {"day": day},
-            ):
+            )
+            if original == "complete":
                 return {"status": "already_collected", "day": day}
-            if origin != now.astimezone(UTC).date():
-                # Preserve the frozen UTC admission deadline. An uncaptured
-                # session cannot become prospective evidence after a late scan.
+            if original == "missed" or not collection_window_open(manifest, origin, now):
                 return {
                     "status": "blocked",
-                    "error_category": "MissedUTCCollectionWindow",
+                    "error_category": (
+                        "MissedNewYorkEveningCollectionWindow"
+                        if manifest["protocol"] == NY_EVENING_PROTOCOL
+                        else "MissedUTCCollectionWindow"
+                    ),
                     "day": day,
                 }
-        bounds = rth_bounds_utc(origin)
-        assert bounds is not None
-        close = max(bounds[1], datetime.fromisoformat(manifest["frozen_at"]))
         src = source_engine(Path(manifest["source"]))
         try:
-            with Session(src) as s:
-                jobs = list(
-                    s.scalars(
-                        select(JobRun)
-                        .where(
-                            JobRun.name.in_(JOBS),
-                            JobRun.started_at >= close,
-                        )
-                        .order_by(JobRun.started_at.desc(), JobRun.id.desc())
-                        .limit(1)
-                    )
-                )
-                for job in jobs:
-                    if (
-                        job.status != "ok"
-                        or job.finished_at is None
-                        or not close <= job.started_at <= job.finished_at <= now
-                    ):
-                        return {"status": "waiting_for_successful_scan_job", "day": day}
-                    audits = s.scalars(
-                        select(AuditLog)
-                        .where(
-                            AuditLog.action == "approved_scope_scan.completed",
-                            AuditLog.actor == "scheduler",
-                            AuditLog.ts >= job.started_at,
-                            AuditLog.ts <= job.finished_at,
-                        )
-                        .order_by(AuditLog.ts.desc())
-                        .limit(32)
-                    )
-                    for audit in audits:
-                        payload = audit.after_json
-                        if (
-                            not isinstance(payload, dict)
-                            or payload.get("readiness_enforced") is not True
-                        ):
-                            continue
-                        covered: set[str] = set()
-                        ids = []
-                        for item in payload.get("runs", []):
-                            if (
-                                not isinstance(item, dict)
-                                or item.get("horizon") != manifest["horizon"]
-                            ):
-                                continue
-                            versions = item.get("strategy_version_ids")
-                            if (
-                                item.get("source") != "massive"
-                                or not isinstance(versions, list)
-                                or not versions
-                                or any(type(v) is not int for v in versions)
-                                or type(item.get("scan_run_id")) is not int
-                            ):
-                                continue
-                            scan = s.get(ScanRun, item["scan_run_id"])
-                            if (
-                                scan is None
-                                or scan.dataset_snapshot_id != item.get("dataset_snapshot_id")
-                                or scan.source != "massive"
-                                or scan.horizon.value != manifest["horizon"]
-                                or scan.finished_at is None
-                                or not close <= scan.started_at <= scan.finished_at <= audit.ts
-                            ):
-                                continue
-                            covered.update(str(v) for v in item.get("strategy_version_ids", []))
-                            ids.append(scan.id)
-                        if set(manifest["versions"]).issubset(covered):
-                            return {
-                                "status": "ready",
-                                "day": day,
-                                "job_id": job.id,
-                                "audit_id": audit.id,
-                                "scan_ids": ids,
-                            }
-                return {"status": "waiting_for_completed_approved_scan", "day": day}
+            with Session(src) as source:
+                return approved_scan_evidence(source, manifest, origin, now)
         finally:
             src.dispose()
     finally:

@@ -51,6 +51,24 @@ predictions on resume, not repeated draws. Inference must finish on the origin's
 UTC date; late batches produce no entries in any arm. Run post-close, before UTC
 midnight. On early-close days use the exchange calendar, not a fixed wall clock.
 
+### Separate New York evening study
+
+For delayed post-close bar publication, `freeze --ny-evening` selects the
+`kronos-comparison-ny-evening-v1` protocol in a new private book. Its first
+observation is the next NYSE trading session after the New York freeze date.
+It accepts a completed, audited approved-scope scan after that session's actual
+close. The source scan, batch capture, inference and simulated admissions must
+finish before 22:00 America/New_York on the origin date. The existing per-book
+acceptance limit is counted on that market date. The initial approval scopes,
+model weights, comparison arms and cost assumptions stay pinned.
+
+This experiment has independent observations and performance. A frozen v1 book
+uses its original checkout and UTC deadline. An uncaptured session outside the
+new window is missed. A captured batch resumed after its cutoff may close or
+mark an existing position under the original ledger rules without new entries.
+Keep the two cohorts separate when reporting results. Enrollment is prospective
+from each cohort's frozen start date.
+
 Only explicit CLI invocation writes experiment state. No scheduler or service
 is added. Run once after the operating daily ingest and scan finish. Repeating a
 completed session is a no-op. Both the process emergency stop and the pinned source-directory
