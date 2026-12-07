@@ -3309,10 +3309,8 @@ def briefing(
     import json
 
     from signalforge.briefing import build_and_store_briefing
-    from signalforge.db.session import session_scope
 
-    with session_scope(write=True) as session:
-        payload = build_and_store_briefing(session)
+    payload = build_and_store_briefing()
     typer.echo(payload["text"])
     if payload["narrative"]:
         typer.secho("\n--- AI narrative (explanation, not a trading instruction) ---", fg="cyan")

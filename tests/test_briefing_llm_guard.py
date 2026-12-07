@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
+
 import pytest
+from sqlalchemy import select
+from sqlalchemy.engine import make_url
 
 from signalforge.llm.client import LlmResult
 from signalforge.llm.explain import explain_briefing
@@ -66,3 +71,60 @@ def test_build_and_store_records_an_llm_call_when_narrative_succeeds(
     payload = briefing_mod.build_and_store_briefing(session, as_of=date(2024, 1, 2))
     assert payload["narrative"] == reply
     assert session.scalars(select(LlmCall)).first() is not None
+
+
+def test_scheduler_briefing_allows_another_sqlite_writer_during_narration(
+    db_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signalforge.briefing as briefing_mod
+    from signalforge.db.models import JobRun, LlmCall
+    from signalforge.db.session import session_scope
+    from signalforge.scheduler import job_daily_briefing
+
+    database = make_url(db_url).database
+    assert database is not None
+    reply = f"Nothing qualified today. {AI_FOOTER}"
+
+    def narrate(*_args: object) -> LlmResult:
+        with closing(sqlite3.connect(database, timeout=0.2, isolation_level=None)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            other.execute(
+                "INSERT INTO job_run (name, started_at, status, detail) VALUES (?, ?, ?, ?)",
+                ("competing_writer", "2026-11-29 00:00:00", "ok", ""),
+            )
+            other.execute("COMMIT")
+        return _FakeClient(reply).complete(system="", prompt="")
+
+    monkeypatch.setattr(briefing_mod, "explain_briefing", narrate)
+    job_daily_briefing()
+
+    with session_scope() as db:
+        payload = briefing_mod.latest_briefing(db)
+        assert payload is not None and payload["narrative"] == reply
+        assert db.scalar(select(JobRun).where(JobRun.name == "competing_writer")) is not None
+        assert db.scalar(select(LlmCall)) is not None
+
+
+def test_a_slow_narrative_cannot_replace_a_newer_briefing(
+    db_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import timedelta
+
+    import signalforge.briefing as briefing_mod
+    from signalforge.db.models import LlmCall
+    from signalforge.db.session import session_scope
+    from signalforge.db.types import utcnow
+    from signalforge.settings_store import set_setting
+
+    newer = {"generated_at": (utcnow() + timedelta(seconds=10)).isoformat(), "narrative": "newer"}
+
+    def narrate(*_args: object) -> LlmResult:
+        with session_scope(write=True) as writer:
+            set_setting(writer, briefing_mod.LAST_BRIEFING_KEY, newer)
+        return _FakeClient(f"Nothing qualified today. {AI_FOOTER}").complete(system="", prompt="")
+
+    monkeypatch.setattr(briefing_mod, "explain_briefing", narrate)
+    assert briefing_mod.build_and_store_briefing() == newer
+    with session_scope() as reader:
+        assert briefing_mod.latest_briefing(reader) == newer
+        assert reader.scalar(select(LlmCall)) is None

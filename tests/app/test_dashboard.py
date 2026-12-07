@@ -13,6 +13,39 @@ from tests.app.conftest import _csrf
 from tests.support import bind_matching_oos_scope
 
 
+def test_briefing_post_releases_auth_session_before_narration(
+    registered_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from sqlalchemy.engine import make_url
+
+    import signalforge.briefing as briefing_mod
+    from signalforge.config import get_settings
+    from signalforge.llm.client import LlmResult
+    from signalforge.llm.guards import AI_FOOTER
+
+    database = make_url(get_settings().database_url).database
+    assert database is not None
+    reply = f"Nothing qualified today. {AI_FOOTER}"
+
+    def narrate(*_args: object) -> LlmResult:
+        with closing(sqlite3.connect(database, timeout=0.2, isolation_level=None)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            other.execute("COMMIT")
+        return LlmResult(text=reply, model="fake", prompt_tokens=1, completion_tokens=1)
+
+    monkeypatch.setattr(briefing_mod, "explain_briefing", narrate)
+    response = registered_client.post(
+        "/briefing/build",
+        data={"csrf_token": _csrf(registered_client, "/briefing")},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert reply in registered_client.get("/briefing").text
+
+
 @pytest.fixture
 def seeded(registered_client: TestClient) -> TestClient:
     """Registered client + a scan with NO-TRADE candidates and one PASSED candidate."""

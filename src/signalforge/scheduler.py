@@ -860,10 +860,8 @@ def _run_crypto_hourly_paper() -> None:
 
 def job_daily_briefing() -> None:
     from signalforge.briefing import build_and_store_briefing
-    from signalforge.db.session import session_scope
 
-    with session_scope(write=True) as session:
-        build_and_store_briefing(session)
+    build_and_store_briefing()
 
 
 def job_strategy_health() -> None:

@@ -177,7 +177,10 @@ def briefing_page(request: Request, db: DbDep, user: UserDep) -> HTMLResponse:
 def act_build_briefing(db: DbDep) -> RedirectResponse:
     from signalforge.briefing import build_and_store_briefing
 
-    build_and_store_briefing(db)
+    # Authentication only read from the POST's write-intent session.
+    # Release that transaction before the orchestrator calls the model.
+    db.rollback()
+    build_and_store_briefing()
     return RedirectResponse("/briefing", HTTP_303_SEE_OTHER)
 
 

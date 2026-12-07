@@ -16,7 +16,10 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from signalforge.db.models import LlmCall
+from signalforge.db.retry import retry_on_lock
+from signalforge.db.session import session_scope
 from signalforge.db.types import utcnow
+from signalforge.llm.client import LlmResult
 from signalforge.llm.explain import explain_briefing
 from signalforge.observability import get_logger
 from signalforge.research.briefing import build_briefing_facts, render_briefing_text
@@ -26,34 +29,60 @@ _log = get_logger("briefing")
 LAST_BRIEFING_KEY = "last_briefing"
 
 
-def _maybe_narrative(session: Session, facts: dict[str, Any], text: str) -> str | None:
-    result = explain_briefing(facts, text)
-    if result is None:
-        return None
-    session.add(
-        LlmCall(
-            purpose="daily_briefing",
-            model=result.model,
-            prompt_sha=hashlib.sha256(
-                json.dumps(facts, sort_keys=True, default=str).encode()
-            ).hexdigest(),
-            input_snapshot_ref=LAST_BRIEFING_KEY,
-            output_ref="app_setting:last_briefing.narrative",
-            prompt_tokens=result.prompt_tokens,
-            completion_tokens=result.completion_tokens,
-            created_at=utcnow(),
+def _store_briefing(
+    session: Session, payload: dict[str, Any], result: LlmResult | None
+) -> dict[str, Any]:
+    current = latest_briefing(session)
+    previous_stamp = current.get("generated_at") if current else None
+    if (
+        current is not None
+        and isinstance(previous_stamp, str)
+        and previous_stamp >= payload["generated_at"]
+    ):
+        return current
+
+    facts = payload["facts"]
+    if result is not None:
+        session.add(
+            LlmCall(
+                purpose="daily_briefing",
+                model=result.model,
+                prompt_sha=hashlib.sha256(
+                    json.dumps(facts, sort_keys=True, default=str).encode()
+                ).hexdigest(),
+                input_snapshot_ref=LAST_BRIEFING_KEY,
+                output_ref="app_setting:last_briefing.narrative",
+                prompt_tokens=result.prompt_tokens,
+                completion_tokens=result.completion_tokens,
+                created_at=utcnow(),
+            )
         )
+    set_setting(session, LAST_BRIEFING_KEY, payload, actor="scheduler")
+    _log.info(
+        "briefing.built",
+        as_of=payload["as_of"],
+        qualified=len(facts["qualified_candidates"]),
+        no_trade=facts["no_trade_total"],
+        has_narrative=result is not None,
     )
-    session.flush()
-    return result.text
+    return payload
 
 
 def build_and_store_briefing(
-    session: Session, *, account_name: str | None = None, as_of: date | None = None
+    session: Session | None = None, *, account_name: str | None = None, as_of: date | None = None
 ) -> dict[str, Any]:
-    facts = build_briefing_facts(session, account_name=account_name, as_of=as_of)
+    """Read facts, call the model, then write the briefing from a fresh transaction.
+
+    An explicit session keeps transaction ownership with the caller.
+    """
+    if session is None:
+        with session_scope() as reader:
+            facts = build_briefing_facts(reader, account_name=account_name, as_of=as_of)
+    else:
+        facts = build_briefing_facts(session, account_name=account_name, as_of=as_of)
     text = render_briefing_text(facts)
-    narrative = _maybe_narrative(session, facts, text)
+    result = explain_briefing(facts, text)
+    narrative = result.text if result is not None else None
     payload = {
         "generated_at": facts["generated_at"],
         "as_of": facts["market"]["as_of"],
@@ -62,15 +91,14 @@ def build_and_store_briefing(
         "narrative": narrative,
         "narrative_footer": bool(narrative),
     }
-    set_setting(session, LAST_BRIEFING_KEY, payload, actor="scheduler")
-    _log.info(
-        "briefing.built",
-        as_of=payload["as_of"],
-        qualified=len(facts["qualified_candidates"]),
-        no_trade=facts["no_trade_total"],
-        has_narrative=narrative is not None,
-    )
-    return payload
+    if session is not None:
+        return _store_briefing(session, payload, result)
+
+    def persist() -> dict[str, Any]:
+        with session_scope(write=True) as writer:
+            return _store_briefing(writer, payload, result)
+
+    return retry_on_lock(persist, label="briefing_store")
 
 
 def latest_briefing(session: Session) -> dict[str, Any] | None:
