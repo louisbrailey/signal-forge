@@ -1,0 +1,13 @@
+[Unit]
+Description=Signal Forge exact-session grid paper collector
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=signalforge
+WorkingDirectory=/home/signalforge/runtime
+EnvironmentFile=/etc/signalforge/grid-collector.env
+Environment=PYTHONPATH=/home/signalforge/grid-collection/src
+UMask=0077
+ExecStart=/usr/bin/flock -n /home/signalforge/runtime/data/grid-collection.lock /home/signalforge/release/.venv/bin/python -B /home/signalforge/grid-collection/scripts/collect_grid_session.py --universe /home/signalforge/runtime/data/grid_universe_top1000.held.json --first-session ${GRID_FIRST_SESSION}
+TimeoutStartSec=4min

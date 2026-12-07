@@ -62,6 +62,7 @@ def normalize_symbols(
     source: str | None = None,
     extra: tuple[str, ...] = ("SPY",),
     deadline: float | None = None,
+    session_dates: tuple[date, ...] | None = None,
 ) -> NormalizeReport:
     """Write missing (instrument, session_date) bars for ``symbols`` (+ the
     scan's market proxy) from every archived session. Idempotent.
@@ -81,7 +82,7 @@ def normalize_symbols(
     source = source or cfg.normalized_source
     rep = NormalizeReport()
     wanted = sorted(set(symbols) | set(extra))
-    if not wanted:
+    if not wanted or session_dates == ():
         return rep
 
     with read_phase(session):
@@ -99,20 +100,21 @@ def normalize_symbols(
                 select(Instrument.symbol, Instrument.id).where(Instrument.symbol.in_(wanted))
             ).all()
         }
-        existing: set[tuple[int, date]] = set(
-            session.execute(
-                select(OHLCVDaily.instrument_id, OHLCVDaily.session_date)
-                .join(Instrument, Instrument.id == OHLCVDaily.instrument_id)
-                .where(OHLCVDaily.source == source, Instrument.symbol.in_(wanted))
-            ).all()  # type: ignore[arg-type]
+        bar_query = (
+            select(OHLCVDaily.instrument_id, OHLCVDaily.session_date)
+            .join(Instrument, Instrument.id == OHLCVDaily.instrument_id)
+            .where(OHLCVDaily.source == source, Instrument.symbol.in_(wanted))
         )
-        files = list(
-            session.scalars(
-                select(BulkFile)
-                .where(BulkFile.source == cfg.normalized_source, BulkFile.status == "ok")
-                .order_by(BulkFile.session_date)
-            )
+        file_query = (
+            select(BulkFile)
+            .where(BulkFile.source == cfg.normalized_source, BulkFile.status == "ok")
+            .order_by(BulkFile.session_date)
         )
+        if session_dates is not None:
+            bar_query = bar_query.where(OHLCVDaily.session_date.in_(session_dates))
+            file_query = file_query.where(BulkFile.session_date.in_(session_dates))
+        existing: set[tuple[int, date]] = set(session.execute(bar_query).tuples().all())
+        files = list(session.scalars(file_query))
 
     # One short write transaction creates only the instruments that are missing.
     inst_ids: dict[str, int] = {}
