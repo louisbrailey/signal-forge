@@ -6,6 +6,7 @@ import difflib
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -13,6 +14,7 @@ from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 from signalforge.backtest.actions import Dividend, Split, TickerChange
 from signalforge.backtest.engine import EntrySignal, SignalFn
@@ -138,6 +140,97 @@ def freeze(
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def load_history_continuation(
+    anchor: Path,
+    current: Path,
+    changes: tuple[TickerChange, ...],
+    symbols: Iterable[str],
+    *,
+    anchor_digest: str,
+) -> tuple[ActionDataset, dict[str, Any]]:
+    """Reuse an accepted same-provider prefix when a later snapshot has less depth.
+
+    The normal loader verifies source and raw hashes before reconstruction and
+    then checks the ticker seams and action coverage in the derived snapshot.
+    Current overlapping bars and all current actions still go through the
+    existing retained-input and frozen-history checks before collection.
+    """
+    earlier = action_replay.load_dataset(anchor)
+    recent = action_replay.load_dataset(current)
+    expected = set(symbols)
+    if (
+        earlier.manifest_hash != anchor_digest
+        or earlier.start != recent.start
+        or earlier.end >= recent.end
+        or set(earlier.series) != expected
+        or set(recent.series) != expected
+    ):
+        raise ValueError("History continuation source or coverage differs from the frozen study")
+
+    retired = {c.old for c in changes if c.effective <= earlier.end}
+    required = set(sessions(earlier.end + timedelta(days=1), recent.end))
+    for symbol, series in recent.series.items():
+        original_dates = earlier.series[symbol].dates
+        original = set(original_dates)
+        incoming = set(series.dates)
+        new_sessions = {day for day in incoming if day > earlier.end}
+        if (symbol not in retired and new_sessions != required) or new_sessions - required:
+            raise ValueError(
+                f"History continuation has incomplete or unexpected sessions for {symbol}"
+            )
+        if (
+            len(original) != len(original_dates)
+            or len(incoming) != len(series.dates)
+            or not original.intersection(incoming)
+        ):
+            raise ValueError(f"History continuation has duplicate dates or no overlap for {symbol}")
+        first = min(incoming)
+        if any(day >= first for day in original.difference(incoming)):
+            raise ValueError(f"History continuation has missing overlapping dates for {symbol}")
+
+    archived_manifest = json.loads((anchor / "manifest.json").read_text())
+    manifest = json.loads((current / "manifest.json").read_text())
+    bars_files = {
+        ref["symbol"]: ref["file"] for ref in archived_manifest["records"] if ref["kind"] == "bars"
+    }
+    tz = ZoneInfo("America/New_York")
+    retained = 0
+    with tempfile.TemporaryDirectory(prefix="signalforge-history-") as stage:
+        derived = Path(stage)
+        for ref in manifest["records"]:
+            name = ref["file"]
+            if ref["kind"] != "bars":
+                shutil.copyfile(current / name, derived / name)
+                continue
+            symbol = ref["symbol"]
+            original = json.loads((anchor / bars_files[symbol]).read_text())
+            original_bars = json.loads(original["raw"])["results"]
+            record = json.loads((current / name).read_text())
+            payload = json.loads(record["raw"])
+            first_recent = min(recent.series[symbol].dates)
+            prefix = [
+                row
+                for row in original_bars
+                if datetime.fromtimestamp(row["t"] / 1000, tz).date() < first_recent
+            ]
+            retained += len(prefix)
+            payload["results"] = prefix + payload["results"]
+            payload["resultsCount"] = len(payload["results"])
+            record["raw"] = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+            ref["sha256"] = record["sha256"] = _sha256(record["raw"].encode())
+            (derived / name).write_text(json.dumps(record, sort_keys=True))
+
+        provenance = {
+            "archived_through": str(earlier.end),
+            "archived_manifest_sha256": earlier.manifest_hash,
+            "vendor_manifest_sha256": recent.manifest_hash,
+            "retained_prefix_bars": retained,
+        }
+        manifest["history_continuation"] = provenance
+        (derived / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2))
+        return action_replay.load_dataset(derived, changes), provenance
 
 
 def accepted_code_digest(root: Path) -> str:

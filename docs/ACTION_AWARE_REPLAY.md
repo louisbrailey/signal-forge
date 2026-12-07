@@ -137,6 +137,24 @@ not prove those changes harmless. Each collection must also repeat the last
 record's books, strategy specs, cost scenarios and risk limits exactly. The plan is
 never rewritten; adding a strategy (for example high52) requires a new study.
 
+### Vendor history depth drops
+
+If a complete earlier raw snapshot was used in an accepted collection, a reviewed
+collector amendment can continue with that snapshot's missing historical prefix.
+After accepting the collector-only amendment, pass the earlier collection date as
+`--history-anchor YYYY-MM-DD` on the regular `collect` command. The collector checks
+the prior collection's archived manifest digest, same-provider overlap, full fresh
+session coverage after the archive, and existing ticker seams. It uses the current
+corporate action files and applies the existing checks for historical revisions.
+
+The derived snapshot is temporary. Each new report retains the two raw manifest
+digests and the archived row count, and the existing validation checks all earlier
+input fingerprints, decisions, fills, and marks. A failed or missed session remains
+missed. For unattended collection, pass the current New York date as
+`--require-session YYYY-MM-DD`. The collector waits if the required exchange
+session is unavailable and skips closed exchange days. Keep the original plan,
+failed snapshots, successful collections, and amendment receipts for audit.
+
 Research signal only — no order was placed.
 
 ## Verified reference metadata

@@ -25,6 +25,7 @@ from signalforge.research.prospective_funded import (
     collection_state,
     forward_compare,
     freeze,
+    load_history_continuation,
     record_collection,
     retain_recorded_inputs,
     review_readiness,
@@ -34,7 +35,7 @@ from signalforge.research.prospective_funded import (
 from signalforge.research.strategy_scope import resolve_strategy_scope
 
 
-def _collect(root, env_file, *, check_only=False):
+def _collect(root, env_file, *, check_only=False, history_anchor=None, require_session=None):
     from signalforge.data.calendar import sessions
 
     plan = validate_plan(root)
@@ -42,6 +43,14 @@ def _collect(root, env_file, *, check_only=False):
     cutoff = completed_session_cutoff()
     available = sessions(cutoff - timedelta(days=10), cutoff)
     through = available[-1]
+    if require_session is not None and not sessions(require_session, require_session):
+        return {"status": "NO_REQUIRED_EXCHANGE_SESSION", "required_session": str(require_session)}
+    if require_session is not None and through != require_session:
+        return {
+            "status": "WAITING_FOR_REQUIRED_SESSION",
+            "required_session": str(require_session),
+            "latest_completed_session": str(through),
+        }
     if through < date.fromisoformat(plan["first_observation_session"]):
         return {
             "status": "WAITING_FOR_FIRST_FUTURE_SESSION",
@@ -51,6 +60,23 @@ def _collect(root, env_file, *, check_only=False):
         return {"status": "ALREADY_COLLECTED", "through": str(through)}
     # Missed sessions are recorded and blocked from entries, never backfilled.
     state = collection_state(root, through)
+    archive = None
+    anchor_digest = None
+    if history_anchor is not None:
+        anchor_day = history_anchor.isoformat()
+        anchor_record = root / "collections" / f"{anchor_day}.json"
+        archive = root / "cache" / anchor_day
+        if (
+            state["previous_through"] is None
+            or anchor_day > state["previous_through"]
+            or not anchor_record.is_file()
+            or not (archive / "manifest.json").is_file()
+        ):
+            raise ValueError("History continuation requires an accepted earlier snapshot")
+        record = json.loads(anchor_record.read_text())
+        anchor_digest = record["report"].get("dataset_sha256")
+        if record["through"] != anchor_day or not anchor_digest:
+            raise ValueError("History continuation requires an auditable recorded snapshot")
     if check_only:
         return {"status": "READY_FOR_COLLECTION", "through": str(through)}
     if sum(p.stat().st_size for p in root.rglob("*") if p.is_file()) > plan["cache_cap_bytes"]:
@@ -81,22 +107,36 @@ def _collect(root, env_file, *, check_only=False):
         )
         for c in plan["ticker_changes"]
     )
-    dataset = load_dataset(cache, changes)
+    provenance = None
+    if archive is not None:
+        dataset, provenance = load_history_continuation(
+            archive, cache, changes, plan["symbols"], anchor_digest=anchor_digest
+        )
+    else:
+        dataset = load_dataset(cache, changes)
     revisions = []
     if state["previous_through"]:
         # Vendor revisions of already-recorded inputs are quarantined, not applied.
         previous = root / "cache" / state["previous_through"]
         if not (previous / "manifest.json").exists():
             raise ValueError("Previous collection snapshot is unavailable")
+        if archive is not None and previous != archive:
+            previous_dataset, _ = load_history_continuation(
+                archive, previous, changes, plan["symbols"], anchor_digest=anchor_digest
+            )
+        else:
+            previous_dataset = load_dataset(previous, changes)
         dataset, revisions = retain_recorded_inputs(
             dataset,
-            load_dataset(previous, changes),
+            previous_dataset,
             state["retained"],
             date.fromisoformat(state["previous_through"]),
         )
     ensure_not_engaged()
     # The frozen compare; no entry from a signal on or just before a missed session.
     report = forward_compare(dataset, plan, state["blocked"])
+    if provenance is not None:
+        report["history_continuation"] = provenance
     ensure_not_engaged()
     saved = record_collection(root, through, report, vendor_revisions=revisions)
     return {
@@ -126,7 +166,16 @@ def collect(root, env_file, *, check_only=False):
         return _collect(root, env_file, check_only=check_only)
 
 
-def run_collection(root, env_file, *, registry_path=None, generation=None, check_only=False):
+def run_collection(
+    root,
+    env_file,
+    *,
+    registry_path=None,
+    generation=None,
+    check_only=False,
+    history_anchor=None,
+    require_session=None,
+):
     snapshot = None
     if registry_path is not None:
         if generation is None:
@@ -146,7 +195,13 @@ def run_collection(root, env_file, *, registry_path=None, generation=None, check
                 raise ValueError("Forward collector state belongs to another generation")
         error = None
         try:
-            status = _collect(root, env_file, check_only=check_only)
+            status = _collect(
+                root,
+                env_file,
+                check_only=check_only,
+                history_anchor=history_anchor,
+                require_session=require_session,
+            )
         except Exception as exc:
             error = exc
             status = {"status": "BLOCKED", "error_category": type(exc).__name__}
@@ -177,6 +232,8 @@ if __name__ == "__main__":
     p.add_argument("--registry", type=Path)
     p.add_argument("--expected-generation", type=int)
     p.add_argument("--check-only", action="store_true")
+    p.add_argument("--history-anchor", type=date.fromisoformat)
+    p.add_argument("--require-session", type=date.fromisoformat)
     a = p.parse_args()
     if a.command == "freeze":
         if not a.database or not a.symbols:
@@ -206,6 +263,8 @@ if __name__ == "__main__":
                 registry_path=a.registry,
                 generation=a.expected_generation,
                 check_only=a.check_only,
+                history_anchor=a.history_anchor,
+                require_session=a.require_session,
             )
             print(json.dumps(status))
         except Exception as exc:
@@ -217,6 +276,7 @@ if __name__ == "__main__":
                 "Missed sessions": "missed_session_unblocked",
                 "Out-of-order": "out_of_order_collection",
                 "Previous collection snapshot": "previous_snapshot_missing",
+                "History continuation": "history_continuation_inputs",
                 "Previously collected": "input_or_decision_revision",
                 "Snapshot storage": "storage_cap",
                 "Study storage": "storage_cap",

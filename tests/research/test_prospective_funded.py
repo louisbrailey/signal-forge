@@ -1,9 +1,11 @@
-from datetime import UTC, date, datetime
+import hashlib
+import json
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 
 import pytest
 
-from signalforge.backtest.actions import Dividend, Split
+from signalforge.backtest.actions import Dividend, Split, TickerChange
 from signalforge.backtest.engine import EntrySignal
 from signalforge.backtest.funded import run_funded_replay
 from signalforge.config.research import RiskLimits
@@ -68,6 +70,99 @@ def test_freeze_cannot_be_overwritten_and_code_change_halts(tmp_path, monkeypatc
     monkeypatch.setattr("signalforge.research.prospective_funded.code_digest", lambda: "changed")
     with pytest.raises(ValueError, match="code changed"):
         validate_plan(tmp_path)
+
+
+def _provider_snapshot(root, start, end, series, dividends=None):
+    root.mkdir()
+    records = []
+    for symbol, bars in series.items():
+        prices = [
+            {"t": int(datetime.combine(day, time(12), tzinfo=UTC).timestamp() * 1000)}
+            | dict.fromkeys("ohlc", price)
+            | {"v": 1000}
+            for day, price in bars.items()
+        ]
+        for kind, rows in {
+            "bars": prices,
+            "splits": [],
+            "dividends": (dividends or {}).get(symbol, []),
+        }.items():
+            path = root / f"{symbol}-{kind}.json"
+            raw = json.dumps({"results": rows, "adjusted": False, "status": "DELAYED"})
+            ref = {
+                "symbol": symbol,
+                "kind": kind,
+                "sha256": hashlib.sha256(raw.encode()).hexdigest(),
+                "requested_start": str(start),
+                "requested_end": str(end),
+                "source": "massive",
+            }
+            path.write_text(json.dumps(ref | {"raw": raw}))
+            records.append(ref | {"file": path.name})
+    manifest = root / "manifest.json"
+    manifest.write_text(json.dumps({"start": str(start), "end": str(end), "records": records}))
+    return hashlib.sha256(manifest.read_bytes()).hexdigest()
+
+
+def test_history_continuation_stitches_prices_and_keeps_raw_snapshots(tmp_path):
+    d0, d1, d2, d3, d4, d5, d6, d7 = sessions(date(2024, 1, 2), date(2024, 1, 11))
+    changes = (TickerChange("OLD", "NEW", d4, "massive", "verified seam"),)
+    anchor, current = tmp_path / "anchor", tmp_path / "current"
+    original_hash = _provider_snapshot(
+        anchor, d0, d5, {"OLD": {d0: 10, d1: 11, d2: 12, d3: 13}, "NEW": {d4: 14, d5: 15}}
+    )
+    current_hash = _provider_snapshot(
+        current, d0, d7, {"OLD": {d3: 13}, "NEW": {d5: 25, d6: 16, d7: 17}}
+    )
+    stitched, provenance = pf.load_history_continuation(
+        anchor, current, changes, ("OLD", "NEW"), anchor_digest=original_hash
+    )
+    assert list(stitched.series["NEW"].close) == [10, 11, 12, 13, 14, 25, 16, 17]
+    assert provenance == {
+        "archived_through": str(d5),
+        "archived_manifest_sha256": original_hash,
+        "vendor_manifest_sha256": current_hash,
+        "retained_prefix_bars": 4,
+    }
+    previously_accepted = action_replay.load_dataset(anchor, changes)
+    retained, revisions = retain_recorded_inputs(stitched, previously_accepted, {}, d5)
+    assert len(revisions) == 1 and revisions[0]["day"] == str(d5)
+    assert input_fingerprints(retained)[str(d5)] == input_fingerprints(previously_accepted)[str(d5)]
+    assert action_replay.load_dataset(anchor).manifest_hash == original_hash
+    assert action_replay.load_dataset(current).manifest_hash == current_hash
+
+
+@pytest.mark.parametrize("recent_days", [(1, 3, 4), (1, 2, 3), (3, 4)])
+def test_history_continuation_cannot_hide_gaps_or_missing_overlap(tmp_path, recent_days):
+    dates = sessions(date(2024, 1, 2), date(2024, 1, 8))
+    anchor, current = tmp_path / "anchor", tmp_path / "current"
+    original_hash = _provider_snapshot(
+        anchor, dates[0], dates[2], {"SPY": dict.fromkeys(dates[:3], 100)}
+    )
+    _provider_snapshot(current, dates[0], dates[4], {"SPY": {dates[i]: 100 for i in recent_days}})
+    with pytest.raises(ValueError, match="History continuation has"):
+        pf.load_history_continuation(anchor, current, (), ("SPY",), anchor_digest=original_hash)
+
+
+def test_required_session_never_records_an_earlier_exchange_day(tmp_path, monkeypatch):
+    pytest.importorskip("fcntl")
+    from scripts import funded_forward
+
+    plan(tmp_path)
+    monkeypatch.setattr(funded_forward, "completed_session_cutoff", lambda: date(2024, 1, 3))
+    status = funded_forward._collect(
+        tmp_path, tmp_path / "missing-env", require_session=date(2024, 1, 4)
+    )
+    assert status == {
+        "status": "WAITING_FOR_REQUIRED_SESSION",
+        "required_session": "2024-01-04",
+        "latest_completed_session": "2024-01-03",
+    }
+    status = funded_forward._collect(
+        tmp_path, tmp_path / "missing-env", require_session=date(2024, 1, 6)
+    )
+    assert status["status"] == "NO_REQUIRED_EXCHANGE_SESSION"
+    assert list(tmp_path.iterdir()) == [tmp_path / "plan.json"]
 
 
 def test_forward_records_are_immutable_and_revisions_block(tmp_path):
