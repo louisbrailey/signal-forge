@@ -14,9 +14,11 @@ from sqlalchemy.orm import Session
 from signalforge.data.calendar import rth_bounds_utc, sessions
 from signalforge.db.base import Base
 from signalforge.db.models import (
+    AuditLog,
     Candidate,
     DataSnapshot,
     Instrument,
+    JobRun,
     OHLCVDaily,
     PaperAccount,
     PaperPosition,
@@ -145,6 +147,86 @@ def add_candidate(source, *, symbol="SPY", day=date(2026, 10, 26), future=False)
 
 def fake_forecast(history, symbol, horizon, **kwargs):
     return {"paths": [[102.0] * horizon] * 3, "unchanged_baseline": 100.0}
+
+
+def test_ny_evening_deadline_follows_origin_timezone():
+    evening = {"protocol": c.NY_EVENING_PROTOCOL}
+    legacy = {"protocol": c.PROTOCOL}
+    for origin, cutoff in (
+        (date(2026, 10, 26), datetime(2026, 10, 27, 2, tzinfo=UTC)),
+        (date(2026, 12, 7), datetime(2026, 12, 8, 3, tzinfo=UTC)),
+    ):
+        before = cutoff - timedelta(seconds=1)
+        assert c.collection_window_open(evening, origin, before)
+        assert not c.collection_window_open(evening, origin, cutoff)
+        assert not c.collection_window_open(legacy, origin, before)
+        assert not c.collection_window_open(evening, origin, rth_bounds_utc(origin)[0])
+
+
+@pytest.mark.skipif(c.sys.platform == "win32", reason="comparison writer uses POSIX flock")
+def test_ny_evening_admits_audited_source_after_utc_midnight(experiment, monkeypatch):
+    from scripts.kronos_comparison_collect import trigger
+
+    source, legacy_directory, roots, _manifest = experiment
+    directory = legacy_directory.with_name("new-evening-study")
+    # While the exchange is open, the new window begins at a genuinely future session.
+    with freeze_time("2026-10-23 16:00:00"):
+        manifest = c.freeze(source, directory, roots, protocol=c.NY_EVENING_PROTOCOL)
+    assert manifest["study_days"][0] == "2026-10-26"
+
+    origin = date(2026, 10, 26)
+    observed = datetime(2026, 10, 27, 1, 15, tzinfo=UTC)
+    add_candidate(source, day=origin)
+    with freeze_time(observed):
+        assert trigger(legacy_directory, observed)["error_category"] == "MissedUTCCollectionWindow"
+        assert c.advance(directory)["status"] == "waiting_for_completed_approved_scan"
+
+    engine = create_engine("sqlite:///" + str(source))
+    with Session(engine) as s, s.begin():
+        scan = s.scalar(select(ScanRun))
+        scan.started_at = observed - timedelta(minutes=3)
+        scan.finished_at = observed - timedelta(minutes=2)
+        s.scalar(select(Candidate)).created_at = scan.finished_at
+        s.add(
+            JobRun(
+                name="approved_scope_scan",
+                status="ok",
+                started_at=observed - timedelta(minutes=4),
+                finished_at=observed - timedelta(seconds=10),
+            )
+        )
+        s.add(
+            AuditLog(
+                actor="scheduler",
+                action="approved_scope_scan.completed",
+                ts=observed - timedelta(minutes=1),
+                before_json={},
+                after_json={
+                    "readiness_enforced": True,
+                    "runs": [
+                        {
+                            "horizon": "SHORT_SWING",
+                            "source": "massive",
+                            "dataset_snapshot_id": scan.dataset_snapshot_id,
+                            "strategy_version_ids": [1],
+                            "scan_run_id": scan.id,
+                        }
+                    ],
+                },
+            )
+        )
+    engine.dispose()
+    before = c.file_hash(source)
+    monkeypatch.setattr(c, "forecast", fake_forecast)
+    with freeze_time(observed):
+        assert trigger(directory, observed)["status"] == "ready"
+        assert c.advance(directory)["candidates"] == 1
+        assert c.advance(directory)["status"] == "already_complete"
+    assert c.file_hash(source) == before
+    with sqlite3.connect(directory / "books.sqlite") as db:
+        batch = json.loads(db.execute("SELECT payload FROM comparison_batch").fetchone()[0])
+        assert batch["approved_scan_evidence"]["scan_ids"] == [1]
+        assert db.execute("SELECT count(*) FROM paper_trade").fetchone()[0] == 3
 
 
 def test_freeze_isolated_immutable_and_source_readonly(experiment):

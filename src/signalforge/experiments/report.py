@@ -12,7 +12,14 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from signalforge.db.models import PaperPosition
-from signalforge.experiments.comparison import ARMS, NOTICE, digest, open_books
+from signalforge.experiments.comparison import (
+    ARMS,
+    NEW_YORK,
+    NOTICE,
+    NY_EVENING_PROTOCOL,
+    digest,
+    open_books,
+)
 
 
 def metrics(rows: list[dict], initial: float = 10000.0) -> dict:
@@ -73,7 +80,10 @@ def finalize(directory: Path) -> dict:
                 if existing:
                     return json.loads(existing)
                 end = manifest["study_days"][-1]
-                if str(datetime.now(UTC).date()) <= end:
+                now = datetime.now(UTC)
+                if manifest["protocol"] == NY_EVENING_PROTOCOL:
+                    now = now.astimezone(NEW_YORK)
+                if str(now.date()) <= end:
                     raise ValueError("Final period is still sealed")
                 if s.scalar(
                     select(PaperPosition.id).where(PaperPosition.closed_at.is_(None)).limit(1)

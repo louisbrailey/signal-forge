@@ -8,7 +8,13 @@ import json
 from pathlib import Path
 
 from signalforge.domain import Horizon
-from signalforge.experiments.comparison import advance, freeze, status
+from signalforge.experiments.comparison import (
+    NY_EVENING_PROTOCOL,
+    PROTOCOL,
+    advance,
+    freeze,
+    status,
+)
 from signalforge.experiments.report import finalize
 
 
@@ -22,9 +28,16 @@ def main() -> None:
     parser.add_argument("--source", type=Path, help="Operating SQLite database; opened read-only")
     parser.add_argument("--horizon", choices=("short_swing", "medium_swing"), default="short_swing")
     parser.add_argument(
+        "--ny-evening",
+        action="store_true",
+        help="Freeze a new prospectively enrolled study with a 22:00 New York cutoff",
+    )
+    parser.add_argument(
         "--marks-only", action="store_true", help="No new admissions; continue existing positions"
     )
     args = parser.parse_args()
+    if args.ny_evening and args.action != "freeze":
+        parser.error("--ny-evening is only supported for new freezes")
     if args.env_file:
         from dotenv import load_dotenv
 
@@ -44,7 +57,13 @@ def main() -> None:
             sorted((model / ".venv/lib").glob("python*/site-packages/*.dist-info/METADATA"))
         )
         roots.extend(sorted((model / ".venv/lib").glob("python*/site-packages/*.dist-info/RECORD")))
-        result = freeze(args.source, args.directory, roots, horizon=Horizon(args.horizon.upper()))
+        result = freeze(
+            args.source,
+            args.directory,
+            roots,
+            horizon=Horizon(args.horizon.upper()),
+            protocol=NY_EVENING_PROTOCOL if args.ny_evening else PROTOCOL,
+        )
         result = {k: result[k] for k in ("protocol", "hash", "horizon", "study_days", "notice")}
     elif args.action == "advance":
         result = advance(args.directory, collect=not args.marks_only)
