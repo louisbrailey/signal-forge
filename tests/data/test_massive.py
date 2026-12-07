@@ -1,6 +1,7 @@
 """Offline provider contract tests; no paid credentials required."""
 
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -105,3 +106,23 @@ def test_completed_session_cutoff_includes_today_only_after_the_eod_cutoff() -> 
     assert completed_session_cutoff(after) == date(2026, 9, 9)
     # UTC input is converted (22:00 UTC on 09-09 is 18:00 ET)
     assert completed_session_cutoff(datetime(2026, 9, 9, 22, 0, tzinfo=UTC)) == date(2026, 9, 9)
+
+
+def test_daily_off_calendar_bar_is_excluded_and_raw_payload_is_preserved():
+    friday, saturday = date(2024, 1, 5), date(2024, 1, 6)
+    rows = [
+        {
+            **PAYLOAD["results"][0],
+            "t": int(
+                datetime(
+                    day.year, day.month, day.day, tzinfo=ZoneInfo("America/New_York")
+                ).timestamp()
+                * 1000
+            ),
+        }
+        for day in (friday, saturday)
+    ]
+    client = adapter({**PAYLOAD, "results": rows})
+    bars = client.fetch_daily_bars("META", friday, saturday)
+    assert [bar.session_date for bar in bars] == [friday]
+    assert str(rows[1]["t"]) in client.raw_payload("META", friday, saturday)

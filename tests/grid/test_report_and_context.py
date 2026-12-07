@@ -97,6 +97,7 @@ def test_grid_context_with_no_account(session: Session) -> None:
 def test_grid_context_reports_positions_and_trades(session: Session, write_bars: BarWriter) -> None:
     from signalforge.app.views import grid_context
     from signalforge.config.research import GridConfig
+    from signalforge.data.calendar import sessions
     from signalforge.grid.live import run_grid_daily
 
     start = date(2024, 1, 2)
@@ -104,8 +105,8 @@ def test_grid_context_reports_positions_and_trades(session: Session, write_bars:
     cfg = GridConfig.model_validate(
         {"enabled": True, "universe_size": 1, "starting_cash": 1_000.0, "source": GRID_SOURCE}
     )
-    for i in (1, 2, 3):
-        run_grid_daily(session, cfg=cfg, as_of=start + timedelta(days=i), symbols=["AAA"])
+    for day in sessions(start, date(2024, 1, 5))[1:]:
+        run_grid_daily(session, cfg=cfg, as_of=day, symbols=["AAA"])
 
     ctx = grid_context(session)
     assert ctx["exists"] is True
