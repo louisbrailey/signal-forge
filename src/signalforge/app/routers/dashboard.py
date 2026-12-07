@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -24,6 +24,7 @@ from signalforge.app.views import (
     grid_context,
     journal_context,
     ops_status_context,
+    option_payoff_svg,
     overview_context,
     paper_probation_context,
     scanner_context,
@@ -38,7 +39,9 @@ from signalforge.auth.deps import csrf_protect, require_user_page
 from signalforge.db.models import Strategy, StrategyVersion, User
 from signalforge.db.session import get_db
 from signalforge.domain import PaperDecision, StrategyStatus
+from signalforge.futures_scenario import CONTRACTS, FuturesInputs, calculate_scenario
 from signalforge.killswitch import get_kill_switch
+from signalforge.options.spreads import SpreadInputs, analyze_spread
 from signalforge.paper.journal import add_entry
 from signalforge.paper.ledger import accept_candidate, mark_to_market, record_decision
 from signalforge.paper.portfolio import portfolio_snapshot
@@ -204,6 +207,37 @@ def options_page(
         premium=premium,
     )
     return _page(request, user, "options.html", ctx)
+
+
+@router.get("/options/spreads", response_class=HTMLResponse)
+def spread_analysis_page(
+    request: Request, user: UserDep, inputs: Annotated[SpreadInputs, Query()]
+) -> HTMLResponse:
+    ctx: dict[str, object] = {"inputs": inputs}
+    try:
+        result = analyze_spread(inputs)
+    except ValueError as exc:
+        ctx["error"] = str(exc)
+    else:
+        ctx["result"] = result
+        ctx["payoff_svg"] = option_payoff_svg(result.expiry_curve, modeled=result.modeled_curve)
+    return _page(request, user, "option_spreads.html", ctx)
+
+
+@router.get("/futures", response_class=HTMLResponse)
+def futures_scenario_page(
+    request: Request, user: UserDep, inputs: Annotated[FuturesInputs, Query()]
+) -> HTMLResponse:
+    ctx: dict[str, object] = {
+        "inputs": inputs,
+        "products": CONTRACTS,
+        "spec": CONTRACTS[inputs.product],
+    }
+    try:
+        ctx["result"] = calculate_scenario(inputs)
+    except ValueError as exc:
+        ctx["error"] = str(exc)
+    return _page(request, user, "futures.html", ctx)
 
 
 @router.get("/news", response_class=HTMLResponse)

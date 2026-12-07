@@ -1,0 +1,17 @@
+{% macro number_input(name, label, value, step, minimum, maximum, required=true) %}
+<label class="flex flex-col gap-1">{{ label }}
+  <input type="number" name="{{ name }}" value="{{ value if value is not none else '' }}" step="{{ step }}"
+         min="{{ minimum }}" max="{{ maximum }}" {{ 'required' if required }}
+         class="w-full rounded border border-slate-300 px-2 py-1 dark:border-slate-600 dark:bg-slate-900" />
+</label>
+{% endmacro %}
+
+{% macro choice_input(name, label, value, choices) %}
+<label class="flex flex-col gap-1">{{ label }}
+  <select name="{{ name }}" class="rounded border border-slate-300 px-2 py-1 dark:border-slate-600 dark:bg-slate-900">
+    {% for choice in choices %}
+    <option value="{{ choice }}" {{ 'selected' if value == choice }}>{{ choice }}</option>
+    {% endfor %}
+  </select>
+</label>
+{% endmacro %}

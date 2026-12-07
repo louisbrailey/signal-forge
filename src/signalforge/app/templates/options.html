@@ -92,6 +92,7 @@
 <!-- ===== simulator ===== -->
 <section class="mt-4 rounded-lg border border-slate-300 bg-slate-50 p-4">
   <h2 class="text-sm font-medium text-slate-700">Paper simulator (hypothetical payoff at expiry)</h2>
+  <p class="mt-1 text-sm"><a href="/options/spreads" class="text-indigo-700 underline">Analyze a two-leg vertical spread</a></p>
   <form method="get" action="/options" class="mt-2 flex flex-wrap items-end gap-3 text-sm">
     <input type="hidden" name="underlying" value="{{ selected_underlying }}" />
     {% if selected_expiration %}<input type="hidden" name="expiration" value="{{ selected_expiration }}" />{% endif %}
