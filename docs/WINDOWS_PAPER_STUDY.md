@@ -36,3 +36,31 @@ The installer first checks whether a limited, non-interactive task can access WS
 - Use the trading session date and collection time together when diagnosing late inputs. Keep original ledger entries and record timing exceptions with the evidence.
 - A source worker upgrade changes strategy-version provenance. Follow the [worker reliability release boundary](WORKER_RELIABILITY_RELEASE.md) before deploying any code changes during a frozen comparison.
 - Review the [November 28 checkpoint](PAPER_STUDY_CHECKPOINT_2026-11-28.md) for collection results and the first round of fixes.
+
+### Exact-session grid collection
+
+The Ubuntu desktop grid collector uses the archive for the current NYSE
+session and the immediately preceding session. The preceding archive has to
+exist before the current session opens. The collector verifies both archive
+checksums and the session dates stamped in the vendor rows. It adds only
+missing normalized inputs for those two sessions and evaluates only ranked
+symbols whose stored open and prior close agree with the archived prices.
+This is an after-close paper evaluation of the session open, with the actual
+collection time recorded separately.
+
+Deploy `deploy/systemd/signalforge-grid-collector.{service,timer}` on the
+existing Ubuntu desktop installation. Check out its reviewed source at
+`/home/signalforge/grid-collection` and set `GRID_FIRST_SESSION` to the
+first eligible session in `/etc/signalforge/grid-collector.env`. Keep the
+universe at `grid_universe_top1000.held.json` to fence off the old worker's
+grid job. Use the timer or service to run the collector under its file lock.
+The grouped input refresh must continue archiving data through the evening
+to cover late publication. The grid input refresh timer drop-in adds two
+retries after its existing evening fetch.
+
+Verify the service journal and the `grid.session_collected` audit row for
+the expected exchange date. The receipt reports exact input pairs, check
+times, source revision, evaluations, and any simulated fills. The receipt
+and paper results commit in one transaction, so a repeated timer run leaves
+the completed session alone. Missing exact-session inputs produce a
+waiting status. Previous sessions remain in their original evidence.
