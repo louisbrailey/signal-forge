@@ -11,7 +11,7 @@ import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -142,6 +142,18 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _massive_daily_session(started: datetime) -> date:
+    next_day = started.date() + timedelta(days=1)
+    # Massive moved daily bar starts to 21:00 ET on the previous evening at
+    # the December 7, 2026 session. Midnight historical bars keep their dates.
+    if next_day >= date(2026, 12, 7):
+        if started.time() == time(21):
+            return next_day
+        if started.time() != time():
+            raise ValueError("History continuation has unsupported daily timestamp")
+    return started.date()
+
+
 def load_history_continuation(
     anchor: Path,
     current: Path,
@@ -171,25 +183,6 @@ def load_history_continuation(
 
     retired = {c.old for c in changes if c.effective <= earlier.end}
     required = set(sessions(earlier.end + timedelta(days=1), recent.end))
-    for symbol, series in recent.series.items():
-        original_dates = earlier.series[symbol].dates
-        original = set(original_dates)
-        incoming = set(series.dates)
-        new_sessions = {day for day in incoming if day > earlier.end}
-        if (symbol not in retired and new_sessions != required) or new_sessions - required:
-            raise ValueError(
-                f"History continuation has incomplete or unexpected sessions for {symbol}"
-            )
-        if (
-            len(original) != len(original_dates)
-            or len(incoming) != len(series.dates)
-            or not original.intersection(incoming)
-        ):
-            raise ValueError(f"History continuation has duplicate dates or no overlap for {symbol}")
-        first = min(incoming)
-        if any(day >= first for day in original.difference(incoming)):
-            raise ValueError(f"History continuation has missing overlapping dates for {symbol}")
-
     archived_manifest = json.loads((anchor / "manifest.json").read_text())
     manifest = json.loads((current / "manifest.json").read_text())
     bars_files = {
@@ -197,6 +190,7 @@ def load_history_continuation(
     }
     tz = ZoneInfo("America/New_York")
     retained = 0
+    normalized = 0
     with tempfile.TemporaryDirectory(prefix="signalforge-history-") as stage:
         derived = Path(stage)
         for ref in manifest["records"]:
@@ -209,14 +203,40 @@ def load_history_continuation(
             original_bars = json.loads(original["raw"])["results"]
             record = json.loads((current / name).read_text())
             payload = json.loads(record["raw"])
-            first_recent = min(recent.series[symbol].dates)
+            incoming_rows = payload["results"]
+            incoming = set()
+            for row in incoming_rows:
+                started = datetime.fromtimestamp(row["t"] / 1000, tz)
+                day = _massive_daily_session(started)
+                incoming.add(day)
+                if day != started.date():
+                    row["t"] = int(datetime.combine(day, time(), tz).timestamp() * 1000)
+                    normalized += 1
+            original_dates = earlier.series[symbol].dates
+            old_days = set(original_dates)
+            new_sessions = {day for day in incoming if day > earlier.end}
+            if (symbol not in retired and new_sessions != required) or new_sessions - required:
+                raise ValueError(
+                    f"History continuation has incomplete or unexpected sessions for {symbol}"
+                )
+            if (
+                len(old_days) != len(original_dates)
+                or len(incoming) != len(incoming_rows)
+                or not old_days.intersection(incoming)
+            ):
+                raise ValueError(
+                    f"History continuation has duplicate dates or no overlap for {symbol}"
+                )
+            first_recent = min(incoming)
+            if any(day >= first_recent for day in old_days.difference(incoming)):
+                raise ValueError(f"History continuation has missing overlapping dates for {symbol}")
             prefix = [
                 row
                 for row in original_bars
                 if datetime.fromtimestamp(row["t"] / 1000, tz).date() < first_recent
             ]
             retained += len(prefix)
-            payload["results"] = prefix + payload["results"]
+            payload["results"] = prefix + incoming_rows
             payload["resultsCount"] = len(payload["results"])
             record["raw"] = json.dumps(payload, sort_keys=True, separators=(",", ":"))
             ref["sha256"] = record["sha256"] = _sha256(record["raw"].encode())
@@ -227,6 +247,7 @@ def load_history_continuation(
             "archived_manifest_sha256": earlier.manifest_hash,
             "vendor_manifest_sha256": recent.manifest_hash,
             "retained_prefix_bars": retained,
+            "normalized_overnight_timestamps": normalized,
         }
         manifest["history_continuation"] = provenance
         (derived / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2))

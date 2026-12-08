@@ -2,6 +2,7 @@ import hashlib
 import json
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -77,7 +78,14 @@ def _provider_snapshot(root, start, end, series, dividends=None):
     records = []
     for symbol, bars in series.items():
         prices = [
-            {"t": int(datetime.combine(day, time(12), tzinfo=UTC).timestamp() * 1000)}
+            {
+                "t": int(
+                    (
+                        day if isinstance(day, datetime) else datetime.combine(day, time(12), UTC)
+                    ).timestamp()
+                    * 1000
+                )
+            }
             | dict.fromkeys("ohlc", price)
             | {"v": 1000}
             for day, price in bars.items()
@@ -123,6 +131,7 @@ def test_history_continuation_stitches_prices_and_keeps_raw_snapshots(tmp_path):
         "archived_manifest_sha256": original_hash,
         "vendor_manifest_sha256": current_hash,
         "retained_prefix_bars": 4,
+        "normalized_overnight_timestamps": 0,
     }
     previously_accepted = action_replay.load_dataset(anchor, changes)
     retained, revisions = retain_recorded_inputs(stitched, previously_accepted, {}, d5)
@@ -130,6 +139,45 @@ def test_history_continuation_stitches_prices_and_keeps_raw_snapshots(tmp_path):
     assert input_fingerprints(retained)[str(d5)] == input_fingerprints(previously_accepted)[str(d5)]
     assert action_replay.load_dataset(anchor).manifest_hash == original_hash
     assert action_replay.load_dataset(current).manifest_hash == current_hash
+
+
+def test_history_continuation_maps_documented_overnight_starts(tmp_path):
+    earlier, overlap = date(2026, 12, 3), date(2026, 12, 4)
+    monday, tuesday = date(2026, 12, 7), date(2026, 12, 8)
+    tz = ZoneInfo("America/New_York")
+    anchor, current = tmp_path / "anchor", tmp_path / "current"
+    original_hash = _provider_snapshot(
+        anchor, earlier, overlap, {"SPY": {earlier: 100, overlap: 105}}
+    )
+    current_hash = _provider_snapshot(
+        current,
+        earlier,
+        tuesday,
+        {
+            "SPY": {
+                overlap: 105,
+                datetime(2026, 12, 6, 21, tzinfo=tz): 111,
+                datetime(2026, 12, 7, 21, tzinfo=tz): 112,
+            }
+        },
+    )
+    series, provenance = pf.load_history_continuation(
+        anchor, current, (), ("SPY",), anchor_digest=original_hash
+    )
+    assert series.series["SPY"].dates == (earlier, overlap, monday, tuesday)
+    assert list(series.series["SPY"].close) == [100, 105, 111, 112]
+    assert provenance["normalized_overnight_timestamps"] == 2
+    assert action_replay.load_dataset(current).manifest_hash == current_hash
+
+
+def test_history_continuation_rejects_unsupported_overnight_timestamp(tmp_path):
+    friday, monday = date(2026, 12, 4), date(2026, 12, 7)
+    malformed = datetime(2026, 12, 6, 20, tzinfo=ZoneInfo("America/New_York"))
+    anchor, current = tmp_path / "anchor", tmp_path / "current"
+    original_hash = _provider_snapshot(anchor, friday, friday, {"SPY": {friday: 100}})
+    _provider_snapshot(current, friday, monday, {"SPY": {friday: 100, malformed: 101}})
+    with pytest.raises(ValueError, match="unsupported daily timestamp"):
+        pf.load_history_continuation(anchor, current, (), ("SPY",), anchor_digest=original_hash)
 
 
 @pytest.mark.parametrize("recent_days", [(1, 3, 4), (1, 2, 3), (3, 4)])
