@@ -56,10 +56,12 @@ _BACKOFF_BASE_S = 1.5
 _BACKOFF_CAP_S = 30.0
 
 
-# Daily bars for session D are requested only from this ET wall-clock time on
-# D — the same time the scheduler's EOD job fires — so a run at 17:30 ET picks
-# up D's closed bar and /ops "daily bars current" means what it says.
+# The legacy scheduler's first EOD attempt is at 17:30 ET. After the extended
+# session rollout, request current bars only after the 20:15 ET release window.
 COMPLETED_SESSION_CUTOFF_ET = (17, 30)
+_EXTENDED_SESSION_FIRST_DATE = date(2026, 12, 7)
+_EXTENDED_SESSION_CUTOFF_ET = (20, 15)
+_NEW_YORK = ZoneInfo("America/New_York")
 
 
 def _intraday_span(bar_size: str) -> tuple[int, str]:
@@ -75,10 +77,32 @@ def _intraday_span(bar_size: str) -> tuple[int, str]:
 
 
 def completed_session_cutoff(now: datetime | None = None) -> date:
-    n = (now or datetime.now(ZoneInfo("America/New_York"))).astimezone(ZoneInfo("America/New_York"))
-    if (n.hour, n.minute) >= COMPLETED_SESSION_CUTOFF_ET:
+    n = (now or datetime.now(_NEW_YORK)).astimezone(_NEW_YORK)
+    cutoff = (
+        _EXTENDED_SESSION_CUTOFF_ET
+        if n.date() >= _EXTENDED_SESSION_FIRST_DATE
+        else COMPLETED_SESSION_CUTOFF_ET
+    )
+    if (n.hour, n.minute) >= cutoff:
         return n.date()
     return n.date() - timedelta(days=1)
+
+
+def stock_daily_trade_date(timestamp_ms: int) -> date:
+    """Resolve an equity custom daily aggregate to the provider's trade date."""
+    local = datetime.fromtimestamp(timestamp_ms / 1000, _NEW_YORK)
+    day = local.date()
+    next_day = day + timedelta(days=1)
+    # The Dec 7 rollout anchors daily bars to the prior evening's 21:00 ET
+    # overnight open. Legacy bars keep their original timestamp semantics.
+    if next_day >= _EXTENDED_SESSION_FIRST_DATE and (
+        local.hour,
+        local.minute,
+        local.second,
+        local.microsecond,
+    ) == (21, 0, 0, 0):
+        return next_day
+    return day
 
 
 class MassiveAdapter:
@@ -240,7 +264,7 @@ class MassiveAdapter:
             seen: set[date] = set()
             regular_sessions = set(sessions(start, stop))
             for row in payload.get("results", []):
-                day = datetime.fromtimestamp(row["t"] / 1000, ZoneInfo("America/New_York")).date()
+                day = stock_daily_trade_date(row["t"])
                 if start <= day <= stop and day not in regular_sessions:
                     _log.warning("massive.daily_off_calendar", symbol=symbol, session=str(day))
                     continue

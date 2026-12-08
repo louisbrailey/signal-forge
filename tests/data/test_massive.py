@@ -126,3 +126,35 @@ def test_daily_off_calendar_bar_is_excluded_and_raw_payload_is_preserved():
     bars = client.fetch_daily_bars("META", friday, saturday)
     assert [bar.session_date for bar in bars] == [friday]
     assert str(rows[1]["t"]) in client.raw_payload("META", friday, saturday)
+
+
+def test_extended_session_cutoff_waits_for_evening_publication():
+    from signalforge.data.adapters.massive import completed_session_cutoff
+
+    et = ZoneInfo("America/New_York")
+    assert completed_session_cutoff(datetime(2026, 12, 7, 20, 14, tzinfo=et)) == date(2026, 12, 6)
+    assert completed_session_cutoff(datetime(2026, 12, 7, 20, 15, tzinfo=et)) == date(2026, 12, 7)
+
+
+def test_mixed_trade_date_daily_bars_preserve_original_payload(monkeypatch):
+    friday, monday = date(2026, 12, 4), date(2026, 12, 7)
+    monkeypatch.setattr(massive_module, "completed_session_cutoff", lambda: monday)
+    et = ZoneInfo("America/New_York")
+    friday_midnight = int(datetime(2026, 12, 4, tzinfo=et).timestamp() * 1000)
+    sunday_overnight = int(datetime(2026, 12, 6, 21, tzinfo=et).timestamp() * 1000)
+    rows = [{**PAYLOAD["results"][0], "t": stamp} for stamp in (friday_midnight, sunday_overnight)]
+    client = adapter({**PAYLOAD, "results": rows})
+    assert [bar.session_date for bar in client.fetch_daily_bars("SPY", friday, monday)] == [
+        friday,
+        monday,
+    ]
+    assert str(sunday_overnight) in client.raw_payload("SPY", friday, monday)
+
+
+def test_overnight_timestamp_cannot_move_a_bar_outside_the_requested_range(monkeypatch):
+    sunday = date(2026, 12, 6)
+    monkeypatch.setattr(massive_module, "completed_session_cutoff", lambda: sunday)
+    stamp = int(datetime(2026, 12, 6, 21, tzinfo=ZoneInfo("America/New_York")).timestamp() * 1000)
+    client = adapter({**PAYLOAD, "results": [{**PAYLOAD["results"][0], "t": stamp}]})
+    with pytest.raises(AdapterError):
+        client.fetch_daily_bars("SPY", sunday, sunday)

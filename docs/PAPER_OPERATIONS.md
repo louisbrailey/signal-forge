@@ -34,6 +34,13 @@ account estimates and worker liveness. `/ops` supplies feed and job detail;
 A fresh heartbeat only proves the process is responding, not that data is fresh.
 The startup heartbeat now explicitly says catch-up is running during ingestion.
 
+Massive changed the U.S. equity custom daily bar timestamp on December 7,
+2026. The new bar opens at 9 p.m. Eastern on the preceding evening. The
+adapter resolves that timestamp to the next trade date and waits until the
+8:15 p.m. Eastern publication window before requesting current-session
+bars. Existing historical timestamps retain their original interpretation.
+The raw provider response is preserved for audit. [Massive custom daily bars](https://massive.com/docs/rest/stocks/aggregates/custom-bars) · [23/5 release schedule](https://massive.com/blog/us-equities-move-to-23-5-trading)
+
 The active accounts and switches are read from the database. This release does
 not reset cash or enable an execution adapter. The October 2 audit found a
 $30,000 equity paper account, automatic acceptance enabled, and a two-acceptance
