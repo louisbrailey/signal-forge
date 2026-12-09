@@ -41,6 +41,9 @@ adapter resolves that timestamp to the next trade date and waits until the
 bars. Existing historical timestamps retain their original interpretation.
 The raw provider response is preserved for audit. [Massive custom daily bars](https://massive.com/docs/rest/stocks/aggregates/custom-bars) · [23/5 release schedule](https://massive.com/blog/us-equities-move-to-23-5-trading)
 
+For a frozen Ubuntu worker whose prospective evening cohort needs this data,
+see [recurring Massive paper recovery](MASSIVE_PAPER_RECOVERY.md).
+
 The active accounts and switches are read from the database. This release does
 not reset cash or enable an execution adapter. The October 2 audit found a
 $30,000 equity paper account, automatic acceptance enabled, and a two-acceptance
