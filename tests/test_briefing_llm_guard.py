@@ -105,6 +105,41 @@ def test_scheduler_briefing_allows_another_sqlite_writer_during_narration(
         assert db.scalar(select(LlmCall)) is not None
 
 
+def test_publication_rechecks_kill_switch_on_retry_without_repeating_narration(
+    db_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    import signalforge.briefing as briefing_mod
+    from signalforge.db.models import LlmCall
+    from signalforge.db.session import session_scope
+    from signalforge.killswitch import KillSwitchEngaged, ensure_not_engaged, get_kill_switch
+
+    with session_scope() as reader:
+        facts = briefing_mod.build_briefing_facts(reader)
+    events: list[str] = []
+
+    def narrate(*_args: object) -> LlmResult:
+        events.append("narrate")
+        return _FakeClient(f"Nothing qualified today. {AI_FOOTER}").complete(system="", prompt="")
+
+    def guard() -> None:
+        events.append("guard")
+        ensure_not_engaged()
+        # Simulate contention on the first attempt and a stop before the retry.
+        get_kill_switch().engage("stop before retry")
+        raise OperationalError("write", (), sqlite3.OperationalError("database is locked"))
+
+    monkeypatch.setattr(briefing_mod, "explain_briefing", narrate)
+    with pytest.raises(KillSwitchEngaged, match="stop before retry"):
+        briefing_mod.publish_briefing(facts, before_store=guard)
+
+    assert events == ["narrate", "guard", "guard"]
+    with session_scope() as reader:
+        assert briefing_mod.latest_briefing(reader) is None
+        assert reader.scalar(select(LlmCall)) is None
+
+
 def test_a_slow_narrative_cannot_replace_a_newer_briefing(
     db_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
