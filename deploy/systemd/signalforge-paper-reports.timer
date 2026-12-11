@@ -1,0 +1,10 @@
+[Unit]
+Description=Check evening paper reports independently of worker uptime
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 19,20:15:00 America/Los_Angeles
+Persistent=true
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 
@@ -30,9 +31,15 @@ LAST_BRIEFING_KEY = "last_briefing"
 
 
 def _store_briefing(
-    session: Session, payload: dict[str, Any], result: LlmResult | None
+    session: Session,
+    payload: dict[str, Any],
+    result: LlmResult | None,
+    before_store: Callable[[], None] | None,
 ) -> dict[str, Any]:
     current = latest_briefing(session)
+    # The read starts the writer's transaction. Recheck after any lock wait.
+    if before_store is not None:
+        before_store()
     previous_stamp = current.get("generated_at") if current else None
     if (
         current is not None
@@ -80,6 +87,20 @@ def build_and_store_briefing(
             facts = build_briefing_facts(reader, account_name=account_name, as_of=as_of)
     else:
         facts = build_briefing_facts(session, account_name=account_name, as_of=as_of)
+    return publish_briefing(facts, session=session)
+
+
+def publish_briefing(
+    facts: dict[str, Any],
+    *,
+    session: Session | None = None,
+    before_store: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Narrate frozen facts once and run the guard inside each write attempt.
+
+    A guard may raise to cancel publication. An explicit session retains ownership
+    of its transaction and retries.
+    """
     text = render_briefing_text(facts)
     result = explain_briefing(facts, text)
     narrative = result.text if result is not None else None
@@ -92,11 +113,11 @@ def build_and_store_briefing(
         "narrative_footer": bool(narrative),
     }
     if session is not None:
-        return _store_briefing(session, payload, result)
+        return _store_briefing(session, payload, result, before_store)
 
     def persist() -> dict[str, Any]:
         with session_scope(write=True) as writer:
-            return _store_briefing(writer, payload, result)
+            return _store_briefing(writer, payload, result, before_store)
 
     return retry_on_lock(persist, label="briefing_store")
 

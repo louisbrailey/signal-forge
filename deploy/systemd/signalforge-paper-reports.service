@@ -1,0 +1,17 @@
+[Unit]
+Description=Refresh current paper market context and approved scan briefing
+After=signalforge-worker.service
+
+[Service]
+Type=oneshot
+User=signalforge
+WorkingDirectory=/home/signalforge/runtime
+Environment=PYTHONPATH=/opt/signalforge-paper-reports/src
+Environment=PYTHONNOUSERSITE=1
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/signalforge/runtime/data
+TimeoutStartSec=8min
+ExecStart=/home/signalforge/release/.venv/bin/python -BP /opt/signalforge-paper-reports/scripts/paper_daily_reports.py --apply

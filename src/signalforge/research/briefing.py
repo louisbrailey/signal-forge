@@ -8,6 +8,7 @@ orchestrated one level up, in :mod:`signalforge.briefing`.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, time
 from typing import Any
 
@@ -19,7 +20,7 @@ from signalforge.data.feeds import feed_status_report
 from signalforge.data.market_context import read_context
 from signalforge.db.models import Instrument, OHLCVDaily, PaperPosition, ScanRun
 from signalforge.db.types import utcnow
-from signalforge.domain import PositionSide, QualityGate
+from signalforge.domain import Horizon, PositionSide, QualityGate
 from signalforge.paper.portfolio import portfolio_snapshot
 from signalforge.settings_store import effective_research_config
 
@@ -88,8 +89,15 @@ def _open_risk(
 
 
 def build_briefing_facts(
-    session: Session, *, account_name: str | None = None, as_of: date | None = None
+    session: Session,
+    *,
+    account_name: str | None = None,
+    as_of: date | None = None,
+    approved_runs: Sequence[ScanRun] | None = None,
 ) -> dict[str, Any]:
+    """Use every caller-verified group for a current report, or the legacy latest scans."""
+    if approved_runs is not None and not approved_runs:
+        raise ValueError("approved_runs must contain at least one scan")
     on = as_of or date.today()
     cfg = effective_research_config(session)
     feeds = feed_status_report(session)
@@ -99,13 +107,27 @@ def build_briefing_facts(
     qualified: list[dict[str, Any]] = []
     no_trade_reasons: dict[str, int] = {}
     no_trade_total = 0
-    for h in cfg.enabled_horizons:
-        run = session.scalar(
-            select(ScanRun).where(ScanRun.horizon == h).order_by(ScanRun.started_at.desc()).limit(1)
-        )
+    groups: list[tuple[Horizon, ScanRun | None]] = []
+    if approved_runs is None:
+        for h in cfg.enabled_horizons:
+            latest = session.scalar(
+                select(ScanRun)
+                .where(ScanRun.horizon == h)
+                .order_by(ScanRun.started_at.desc())
+                .limit(1)
+            )
+            groups.append((h, latest))
+    else:
+        groups.extend((run.horizon, run) for run in approved_runs)
+    for h, run in groups:
         if run is None:
             horizons.append({"horizon": h.value, "has_run": False})
             continue
+        scope = (
+            {"scan_run_id": run.id, "dataset_snapshot_id": run.dataset_snapshot_id}
+            if approved_runs is not None
+            else {}
+        )
         no_trade_total += run.no_trade_count
         for reason, info in (run.exclusions_json or {}).items():
             no_trade_reasons[reason] = no_trade_reasons.get(reason, 0) + int(info.get("count", 0))
@@ -123,6 +145,7 @@ def build_briefing_facts(
             inst = session.get(Instrument, c.instrument_id)
             qualified.append(
                 {
+                    **scope,
                     "symbol": inst.symbol if inst else "?",
                     "horizon": h.value,
                     "direction": c.direction.value,
@@ -135,6 +158,8 @@ def build_briefing_facts(
             )
         horizons.append(
             {
+                **scope,
+                **({"universe_size": run.universe_size} if scope else {}),
                 "horizon": h.value,
                 "has_run": True,
                 "started_at": run.started_at.isoformat(),
@@ -153,19 +178,32 @@ def build_briefing_facts(
         warnings.append("A required data feed is stale/unregistered — live alerts are disabled.")
     if risk.get("over_limit"):
         warnings.append("Open paper risk exceeds the daily portfolio-risk limit.")
-    if not qualified:
+    if approved_runs is not None:
+        if not any(run.scanned_count for run in approved_runs):
+            warnings.append("No symbols were evaluated in the approved scan groups.")
+        else:
+            if any(run.excluded_count for run in approved_runs):
+                warnings.append("Scan coverage was partial. Excluded symbols were not evaluated.")
+            if not qualified:
+                warnings.append("NO TRADE for the symbols evaluated in the approved scan groups.")
+    elif not qualified:
         warnings.append("No qualified candidates — NO TRADE across all horizons (normal).")
 
+    generated_at = utcnow()
+    # A current evening report may be generated after UTC midnight on the next date.
+    cutoff = (
+        generated_at
+        if approved_runs is not None
+        else min(utcnow(), datetime.combine(on, time.max, UTC))
+    )
     return {
-        "generated_at": utcnow().isoformat(),
-        "cross_asset_context": read_context(
-            session, as_of=min(utcnow(), datetime.combine(on, time.max, UTC))
-        ),
+        "generated_at": generated_at.isoformat(),
+        "cross_asset_context": read_context(session, as_of=cutoff),
         "config_hash": cfg.config_hash,
         "market": _market_status(session, on),
         "feeds": feeds["feeds"],
         "any_feed_stale": any_stale,
-        "live_alerts_enabled": not any_stale,
+        **({"live_alerts_enabled": not any_stale} if approved_runs is None else {}),
         "paper_account": (
             {
                 k: snap[k]
@@ -192,7 +230,22 @@ def build_briefing_facts(
     }
 
 
+def _scan_label(row: dict[str, Any]) -> str:
+    label = str(row["horizon"])
+    if "scan_run_id" in row:
+        label += f" · scan #{row['scan_run_id']}"
+        if row["dataset_snapshot_id"] is not None:
+            label += f" · snapshot #{row['dataset_snapshot_id']}"
+    return label
+
+
 def render_briefing_text(facts: dict[str, Any]) -> str:
+    scoped = any("scan_run_id" in h for h in facts["horizons"])
+    if scoped:
+        scope_note = "- Paper research only. A symbol may appear in several scan groups."
+    else:
+        state = "enabled" if facts["live_alerts_enabled"] else "DISABLED (stale feed)"
+        scope_note = f"- Live alerts: {state}"
     lines = [
         f"# Signal Forge daily briefing — {facts['market']['as_of']}",
         "",
@@ -203,7 +256,7 @@ def render_briefing_text(facts: dict[str, Any]) -> str:
         f"- Proxy {facts['market']['proxy']}, last session "
         f"{facts['market']['last_proxy_session'] or 'n/a'} "
         f"({'current' if facts['market']['proxy_data_current'] else 'STALE'})",
-        f"- Live alerts: {'enabled' if facts['live_alerts_enabled'] else 'DISABLED (stale feed)'}",
+        scope_note,
     ]
     for f in facts["feeds"]:
         lines.append(
@@ -230,8 +283,9 @@ def render_briefing_text(facts: dict[str, Any]) -> str:
         )
         u = pa.get("unrealized_pnl", 0)
         rl = pa.get("realized_pnl", 0)
+        closed_label = "closed ledger rows, including any voids" if scoped else "closed"
         lines.append(
-            f"- {pa.get('n_open', 0)} open · {pa.get('n_closed', 0)} closed · "
+            f"- {pa.get('n_open', 0)} open · {pa.get('n_closed', 0)} {closed_label} · "
             f"unrealized {u:+.2f} · realized {rl:+.2f}"
         )
     r = facts["open_risk"]
@@ -241,18 +295,28 @@ def render_briefing_text(facts: dict[str, Any]) -> str:
             f"{'  ⚠ OVER LIMIT' if r['over_limit'] else ''}"
         )
 
-    lines += ["", "## Scans"]
+    lines += ["", "## Approved scan groups" if scoped else "## Scans"]
     for h in facts["horizons"]:
         if not h["has_run"]:
             lines.append(f"- {h['horizon']}: no scan yet")
             continue
+        total = f" of {h['universe_size']}" if scoped else ""
         lines.append(
-            f"- {h['horizon']}: scanned {h['scanned']}, excluded {h['excluded']}, "
+            f"- {_scan_label(h)}: scanned {h['scanned']}{total}, excluded {h['excluded']}, "
             f"NO TRADE {h['no_trade']}, qualified {h['qualified']}"
+        )
+    if scoped and facts["no_trade_reasons"]:
+        lines.append(
+            "- Exclusion reasons: "
+            + ", ".join(f"{k} {v}" for k, v in facts["no_trade_reasons"].items())
         )
 
     lines += ["", "## Today's qualified candidates"]
-    if not facts["qualified_candidates"]:
+    if scoped and not any(h["scanned"] for h in facts["horizons"]):
+        lines.append("- **Unavailable.** No symbols were evaluated.")
+    elif scoped and not facts["qualified_candidates"]:
+        lines.append("- **NONE.** No candidates qualified among the symbols evaluated.")
+    elif not facts["qualified_candidates"]:
         lines.append(
             f"- **NONE.** {facts['no_trade_total']} setup(s) evaluated and rejected — "
             "a normal, frequent result."
@@ -265,7 +329,7 @@ def render_briefing_text(facts: dict[str, Any]) -> str:
     else:
         for c in facts["qualified_candidates"]:
             lines.append(
-                f"- {c['symbol']} {c['direction']} ({c['horizon']}) — entry "
+                f"- {c['symbol']} {c['direction']} ({_scan_label(c)}) — entry "
                 f"{c['entry_zone'][0]:.2f}–{c['entry_zone'][1]:.2f}, stop {c['invalidation']:.2f}, "
                 f"R:R {c['reward_risk']:.2f}, risk {c['risk_pct']:.2f}% "
                 f"→ /candidates/{c['candidate_id']}"
