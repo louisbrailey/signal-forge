@@ -4,6 +4,8 @@ A worker restart resets its 24-hour interval jobs. The evening source collector
 briefly stops the worker to acquire the writer lock. On successive trading days
 the next stop can come before either interval expires. A fresh worker
 heartbeat can therefore coexist with an old briefing and old market context.
+On a long-running weekend worker, the legacy interval can also replace the latest
+audited briefing and hold the SQLite write lock during local narration.
 
 The optional [systemd timer](../deploy/systemd/signalforge-paper-reports.timer)
 checks at **19:15 and 20:15 Pacific** on weekdays. The first check follows the
@@ -59,6 +61,7 @@ dest=/opt/signalforge-paper-reports
 test ! -e "$dest"
 sudo install -d -m 0755 "$dest"
 git -c core.autocrlf=false archive HEAD -- src/signalforge scripts/paper_daily_reports.py \
+  scripts/paper_report_worker.py deploy/systemd/50-paper-reports.conf \
   deploy/systemd/signalforge-paper-reports.service deploy/systemd/signalforge-paper-reports.timer \
   | sudo tar --no-same-owner -xf - -C "$dest"
 sudo chmod -R go-w "$dest"
@@ -86,6 +89,32 @@ sudo journalctl -u signalforge-paper-reports.service -n 25 --no-pager
 sudo systemctl enable --now signalforge-paper-reports.timer
 systemctl list-timers --all signalforge-paper-reports.timer
 ```
+
+### Give the evening timer sole responsibility for reporting
+
+For the pinned desktop worker at `21e87a3`, install the optional
+`50-paper-reports.conf` drop-in after verifying the reporting timer. The
+launcher uses that release's existing source, schema and paper-mode checks.
+It removes the two reporting jobs from the in-process schedule and calls the
+release's existing worker command. The separate reporting service runs those
+jobs under the audited evening schedule.
+
+```sh
+sudo -u signalforge /home/signalforge/release/.venv/bin/python -I -S -u \
+  /opt/signalforge-paper-reports/scripts/paper_report_worker.py \
+  --release-root /home/signalforge/release --canonical-root /home/signalforge/runtime \
+  --expected-sha "$(git -C /home/signalforge/release rev-parse HEAD)" --check-only
+sudo install -D -m 0644 /opt/signalforge-paper-reports/deploy/systemd/50-paper-reports.conf \
+  /etc/systemd/system/signalforge-worker.service.d/50-paper-reports.conf
+sudo systemctl daemon-reload
+```
+
+For an active frozen study, let the exact-session source collector's normal
+worker restore activate the drop-in. A manual restart when the last scan is
+stale can invoke the worker's startup catch-up. Verify the worker heartbeat and
+its scheduled jobs after the handoff, then verify the current briefing at 19:15.
+To restore the original launch, remove only this drop-in and reload systemd.
+The following worker start uses the original command again.
 
 Check the local briefing date, scan identifiers, qualified candidates and any
 unavailable context feeds. A successful job can still have unavailable feeds.
