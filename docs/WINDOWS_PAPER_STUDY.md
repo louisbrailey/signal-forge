@@ -5,6 +5,7 @@ The desktop runs the paper study in the Windows user's WSL 2 Ubuntu distribution
 ## Open and verify the desktop
 
 - Use the **Signal Forge and Keep Alive** desktop shortcut for both Chrome tabs. The [Paper Console](http://127.0.0.1:8787/paper-console) shows simulated operations. Keep Alive shows the Windows anchor, Linux service states, and the last check. It flags checks older than three minutes.
+- If the worker is healthy but the briefing date is old, check the [evening report timer and scan evidence](PAPER_DAILY_REPORTS.md). Worker restarts reset the built-in 24-hour intervals.
 - The same launcher opens Chrome after Windows sign-in. The browser may take up to 90 seconds to open while WSL starts.
 - To verify headless collection, check the worker's heartbeat and inspect the exact-session grouped archive, grid result, Kronos comparison batches, and funded collection in the runtime. An open tab alone cannot verify a collected session.
 - Check uptime while the PC is plugged in. Windows sleep, power loss, networking, and provider outages can interrupt data collection. Use the task history and the study ledgers to identify any gaps.
