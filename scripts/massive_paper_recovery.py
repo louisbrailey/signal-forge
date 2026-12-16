@@ -59,7 +59,11 @@ SOURCE = "massive"
 HORIZONS = ("SHORT_SWING", "MEDIUM_SWING")
 EXPECTED_PUBLICATION = time(20, 15)
 LAST_PUBLICATION_RETRY = time(20, 50)
+STAGING_DEADLINE = time(21, 22)
 COLLECTION_DEADLINE = time(22)
+PUBLICATION_PAUSE_SECONDS = 90
+TRANSIENT_PAUSE_SECONDS = 15
+MAX_TRANSIENT_RETRIES = 2
 
 
 class NotDue(RuntimeError):
@@ -68,6 +72,10 @@ class NotDue(RuntimeError):
 
 class AlreadyComplete(NotDue):
     pass
+
+
+class PublicationPending(AdapterError):
+    """The SPY publication probe received a valid, empty response."""
 
 
 def checked_clock(target, now=None):
@@ -230,35 +238,97 @@ def verify_admission(session, args, plan, previous):
         )
 
 
+def staging_adapter(builder):
+    class PublicationProbe(builder):
+        def _request(self, path):
+            raw = super()._request(path)
+            if path.startswith("/v2/aggs/ticker/SPY/range/1/day/"):
+                try:
+                    payload = json.loads(raw)
+                except (TypeError, ValueError):
+                    return raw  # the reviewed decoder handles invalid payloads
+                if not isinstance(payload, dict):
+                    return raw
+                count = payload.get("resultsCount")
+                zero_count = type(count) is int and count == 0
+                empty_array_only = "results" in payload and "resultsCount" not in payload
+                if (
+                    payload.get("ticker", "SPY") == "SPY"
+                    and payload.get("status") in ("OK", "DELAYED")
+                    and payload.get("adjusted") is True
+                    and not payload.get("next_url")
+                    and (zero_count or empty_array_only)
+                    and payload.get("results", []) == []
+                ):
+                    raise PublicationPending("Exact SPY session bar is not yet published")
+            return raw
+
+    return PublicationProbe()
+
+
+def check_staging_clock(target):
+    now = datetime.now(UTC)
+    previous = checked_clock(target, now)
+    if now >= datetime.combine(target, STAGING_DEADLINE, EASTERN):
+        raise RuntimeError("Current exact-session fetch window ended before funded collection")
+    return now, previous
+
+
+def stage_payload(adapter, symbol, target):
+    transient_retries = 0
+    while True:
+        check_staging_clock(target)
+        ensure_not_engaged()
+        try:
+            expected_bar(adapter, symbol, target)
+            break
+        except AdapterError as exc:
+            if symbol == "SPY" and isinstance(exc, PublicationPending):
+                delay = PUBLICATION_PAUSE_SECONDS
+                deadline = LAST_PUBLICATION_RETRY
+                reason = "publication pending"
+            elif (
+                str(exc) == "Massive network request failed"
+                or re.fullmatch(
+                    r"Massive HTTP (429|500|502|503|504) after [1-9]\d* attempts", str(exc)
+                )
+            ) and transient_retries < MAX_TRANSIENT_RETRIES:
+                transient_retries += 1
+                delay = TRANSIENT_PAUSE_SECONDS
+                deadline = STAGING_DEADLINE
+                reason = (
+                    f"transient request failure, retry {transient_retries}/{MAX_TRANSIENT_RETRIES}"
+                )
+            else:
+                raise RuntimeError(f"Massive staging failed for {symbol} on {target}") from exc
+            now, _ = check_staging_clock(target)
+            if now + timedelta(seconds=delay) >= datetime.combine(target, deadline, EASTERN):
+                raise RuntimeError(f"Massive staging retry window ended for {symbol}") from exc
+            print(f"Massive staging {symbol}: {reason}", file=sys.stderr, flush=True)
+            wall_time.sleep(delay)
+    raw = adapter.raw_payload(symbol, target, target)
+    if not raw:
+        raise RuntimeError("Adapter raw adjusted day-bar evidence was unavailable")
+    return raw
+
+
 def staged_packet(args, builder):
-    previous = checked_clock(args.target)
+    started, previous = check_staging_clock(args.target)
     with read_source(args.source_db) as session:
         plan, _, _ = verify_plan(session, args.study_root, args.target, args.expected_source_sha)
         verify_admission(session, args, plan, previous)
-    adapter = builder()
-    started = datetime.now(UTC)
-    payloads = {}
-    for symbol in ["SPY", *(s for s in plan["symbols"] if s != "SPY")]:
-        while True:
-            checked_clock(args.target)
-            try:
-                expected_bar(adapter, symbol, args.target)
-                break
-            except (AdapterError, RuntimeError):
-                if symbol != "SPY" or datetime.now(EASTERN).time() >= LAST_PUBLICATION_RETRY:
-                    raise
-                wall_time.sleep(90)
-        raw = adapter.raw_payload(symbol, args.target, args.target)
-        if not raw:
-            raise RuntimeError("Adapter raw adjusted day-bar evidence was unavailable")
-        payloads[symbol] = raw
-    checked_clock(args.target)
+    adapter = staging_adapter(builder)
+    payloads = {
+        symbol: stage_payload(adapter, symbol, args.target)
+        for symbol in ["SPY", *(s for s in plan["symbols"] if s != "SPY")]
+    }
+    finished, _ = check_staging_clock(args.target)
     return {
         "predecessor": previous.isoformat(),
         "target": args.target.isoformat(),
         "adapter_sha256": args.adapter_sha256,
         "started_at": started.isoformat(),
-        "finished_at": datetime.now(UTC).isoformat(),
+        "finished_at": finished.isoformat(),
         "plan": plan,
         "payloads": payloads,
     }

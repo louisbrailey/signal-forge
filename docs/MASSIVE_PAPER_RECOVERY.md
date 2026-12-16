@@ -53,6 +53,14 @@ bars. Stage fetches the exact session under the licensed provider and uses the
 SPY bar as its publication probe. The absolute network deadline is 9:22 p.m.
 Eastern. The source scan must finish before 10:00 p.m. Eastern.
 
+The SPY probe polls a valid empty response every 90 seconds until 8:50 p.m.
+Eastern. For any symbol, the sidecar can retry an exhausted transport, rate
+limit or temporary server failure twice within the network window. It reuses the
+same paced adapter and retains successful responses in memory. Authorization
+errors and invalid bars stop staging immediately. The sidecar publishes a
+packet only after verifying all symbols for the exact session. A failed or
+timed-out stage leaves the normal worker running.
+
 Preparation checks the scope and decoder again, then validates the staged
 payloads offline. Apply takes the exclusive worker lock, writes only the
 target session's bars, and verifies complete coverage before the audited
@@ -74,3 +82,24 @@ systemctl is-active signalforge-worker.service
 Use the receipt's market date and scope to verify the downstream evening books.
 An audited scan can have no qualifying candidates. A missed or out-of-window
 session stays missed and keeps its original history.
+
+## Recover inputs after a missed session
+
+Keep late vendor responses in a separate private archive with their actual
+acquisition times. Use a packet with mode `late_predecessor_data_only`,
+the exact missed date, decoder digest, frozen plan and one licensed adjusted
+response per symbol. Keep this packet outside the on-time staging directory.
+
+`scripts/massive_predecessor_repair.py` validates a late packet against the same
+decoder, canonical database and enrolled scan groups. Pass the installed
+helper, runtime environment, release and database paths, study root, packet,
+and decoder path and SHA-256. The default invocation checks coverage without
+writing. During the next exchange session from 17:35 until 20:15 Eastern,
+`--apply` appends only missing source bars and records actual ingestion time
+and the packet digest. A conflicting stored bar or existing recorded approval
+for the missed session stops the repair.
+
+The repair records an ingestion and audit entry. Verify original cohorts and
+the missing-session record against their respective collectors before the
+normal on-time source timer runs. Use the next session's real scan evidence to
+verify the next briefing and comparisons.
