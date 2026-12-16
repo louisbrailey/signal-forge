@@ -1,0 +1,12 @@
+# Host-only configuration. Install as root-owned /etc/signalforge/massive-paper-recovery.conf.
+SIGNALFORGE_RUNTIME_DIR=/home/signalforge/runtime
+SIGNALFORGE_RELEASE_DIR=/home/signalforge/release
+# Full commit SHA of the clean source checkout used to freeze the operating study.
+SIGNALFORGE_RELEASE_SHA=
+# Directory containing the short- and medium-swing New York evening books.
+SIGNALFORGE_KRONOS_STUDY_DIR=/home/signalforge/runtime/data/kronos-evening-study
+# Local staging directory for restricted provider responses. The service account owns it.
+SIGNALFORGE_PACKET_DIR=/home/signalforge/runtime/data/massive-recovery-inputs
+SIGNALFORGE_ADAPTER_FILE=/home/signalforge/reviewed-adapter/src/signalforge/data/adapters/massive.py
+# SHA-256 of the reviewed adapter file as installed on this host.
+SIGNALFORGE_ADAPTER_SHA256=

@@ -1,0 +1,13 @@
+[Unit]
+Description=Collect exact licensed daily bars for the pinned Signal Forge paper study
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/signalforge/massive-paper-recovery.conf
+RuntimeDirectory=signalforge-massive-paper-recovery
+RuntimeDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=95min
+TimeoutStopSec=2min
+ExecStart=/usr/local/libexec/signalforge/massive-paper-recovery.sh recover
+ExecStopPost=/usr/local/libexec/signalforge/massive-paper-recovery.sh restore
