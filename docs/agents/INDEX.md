@@ -85,8 +85,14 @@ gwscli. The setup plan chooses gwscli for a local-shell workflow.
 ## Current status
 
 The role design, four prompts, Jira backlog drafts, six enterprise memos, and
-roadmap are local drafts. `tools/ops/crew.py` provides a local Reporter draft
-path and a read-only Librarian link check. Jira and Google are not connected,
-and no workspace has been changed. Resolver, Closer, and external-write modes
-fail closed until the dedicated workspace, account isolation, and authenticated
-integrations are verified in [ENVIRONMENT.md](ENVIRONMENT.md).
+roadmap are local drafts. A dedicated Jira Free site/project (`SF`) and
+Confluence Free space (`SF`) now exist, but the Atlassian ChatGPT connector is
+not connected, so the drafts have not been posted. The Jira project's team-
+managed configuration has no native Components scheme; the exact workflow
+sequence and column order still need cleanup. The Google Drive HQ folder exists,
+but the memos have not been uploaded and no API OAuth client or `gwscli` login
+is configured. `tools/ops/crew.py` remains a local Reporter draft path and
+read-only Librarian link check. Resolver, Closer, and external-write modes fail
+closed until account isolation and authenticated integrations are verified in
+[ENVIRONMENT.md](ENVIRONMENT.md).
+
