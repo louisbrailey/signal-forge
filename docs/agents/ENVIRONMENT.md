@@ -114,15 +114,39 @@ requires a verified ownership chain and a deliberate license decision.
 
 ## External connections
 
-- The Atlassian connector returned `USER_NOT_LOGGED_IN`. No Jira site, `SF`
-  project, Confluence space, or API token was verified. Nothing was written to
-  Atlassian.
-- No Google Drive connector, Google OAuth client, or `gwscli` login is available
-  in this session. No Drive folder or document was created.
-- Until the user provisions a dedicated Jira destination and completes Google
-  OAuth, crews can prepare local drafts only. A Free Jira site does not provide
-  per-user permission separation, so local method allowlists alone are not a
-  strong external permission boundary.
+- On 2026-12-23 the owner signed in through Google in Chrome and created the
+  free Atlassian site `signalforge-lb.atlassian.net`. The Jira project is
+  **Signal Forge**, key `SF`; the project and board open in Chrome. Jira Free
+  displays the current limits of 10 users, 2 GB storage, and 150 automation
+  steps per subscription per month.
+- The Jira project is team-managed. Epic, Story, Task, Bug, Spike, Compliance
+  Item, and Subtask work types are present. The statuses Backlog, Triaged,
+  Ready, In Progress, In Review, Verified, Done, Blocked, and Won't Do are
+  present. The desired explicit sequence transitions were added, but the
+  onboarding workflow's broad `Any status` transitions to Backlog, Triaged,
+  Ready, In Progress, and Done remain. The board also places the extra columns
+  after Done rather than in the requested sequence. Treat workflow cleanup as
+  incomplete until those transitions and board order are corrected.
+- Team-managed Jira does not expose a native Components scheme. The available
+  custom-field flow would create a global field, so no global field was made.
+  Use a documented `component-*` label convention as a temporary fallback;
+  Jira's issue labels are free-form and were not pre-registered. GitHub for
+  Atlassian and Jira automation rules have not been installed or configured.
+- Confluence Free was enabled on the same site. The `Signal Forge` space with
+  key `SF` was created and verified. The default Confluence content remains in
+  the personal space; the requested Architecture, ADR, safety, runbook,
+  decision, glossary, and status pages have not yet been populated.
+- The ChatGPT Atlassian connector remains disconnected and returned
+  `USER_NOT_LOGGED_IN` after the browser setup. No Atlassian API token was
+  created or stored. The user must connect the Atlassian app before the local
+  coordinator or MCP tools can read or write Jira/Confluence.
+- The `Signal Forge HQ` Google Drive folder and requested subfolders were
+  created in earlier browser work. No Google API OAuth client or `gwscli`
+  login is configured, and the enterprise memos have not been uploaded.
+- Until the Atlassian connector or local API credential is configured and
+  Google OAuth is completed, crews can prepare local drafts only. A Free Jira
+  site does not provide per-user permission separation, so local method
+  allowlists alone are not a strong external permission boundary.
 
 ## Safety-contract inventory note
 
@@ -149,3 +173,4 @@ confirm an operation, change risk limits, or submit a trade or transfer.
 - [Goose permissions](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/managing-tools/goose-permissions.md)
 - [mcp-atlassian security advisory GHSA-wrhw-j3f9-8vc6](https://github.com/sooperset/mcp-atlassian/security/advisories/GHSA-wrhw-j3f9-8vc6)
 - [Local crew design, videos, and repository examples](RESEARCH.md)
+
