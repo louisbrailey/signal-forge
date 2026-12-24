@@ -22,13 +22,18 @@ protects, what it does not, and how the safety invariants are enforced.
   **never treated as instructions** (see Prompt injection).
 - **Outbound only:** notification channels (local log always; email/webhook if
   configured).
-- **No trading surface exists.** There is no code path to a brokerage.
+- **Broker boundary:** the broker surface is confined to
+  `src/signalforge/execution/`. The automated strategy cycle is paper/sandbox
+  only; ADR 0006 documents separate production operations that require a
+  human-confirmed action. This agent-crew project does not grant any crew access
+  to execution, broker credentials, arming, or confirmation. A code-level
+  capability is not proof that runtime credentials or an operation are enabled.
 
 ## Enforced invariants (also in ARCHITECTURE.md §2)
 
 | # | Invariant | Mechanism |
 |---|---|---|
-| S1 | No brokerage / execution / browser-automation surface | `import-linter` forbidden contract on the whole package + Ruff `banned-api` + `tests/safety/test_no_broker_surface.py` (source grep denylist) |
+| S1 | No brokerage SDK, broker URL, or broker-credential-shaped field outside `signalforge.execution`; that package contains the only broker surface and imports no vendor SDK or browser driver | `import-linter` denylist and `tests/safety/test_s1_no_broker_surface.py`; see ARCHITECTURE.md and ADR 0006 |
 | S2 | CSV import does no network I/O | `import-linter` forbids `httpx`/`socket`/`urllib.request`/`data.adapters` in `signalforge.portfolio` |
 | S3 | LLM never on the decision path | `import-linter` forbids `signalforge.llm` in `research`/`risk`/`backtest`/`paper` |
 | S4 | Determinism of signals/backtests | seeded RNG, no wall-clock in pure functions, `config_hash` recorded on every run |
