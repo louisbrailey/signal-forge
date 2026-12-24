@@ -1,7 +1,9 @@
 # Free local crew setup
 
-Status: preparation only. Nothing in this guide creates an external account,
-changes a Jira workflow, grants permissions, or sends a message.
+Status: local crew remains draft-only. The free Jira/Confluence site and `SF`
+project/space were created in Chrome on 2026-12-23. The Atlassian API connector
+is still disconnected, no token was created, and no Jira tickets or Confluence
+knowledge pages have been published from this repository.
 
 ## 1. Keep inference local
 
@@ -49,8 +51,11 @@ no OS sandbox, use draft-only workflows.
 
 ## 3. Jira / Confluence (free-only)
 
-Create or select a dedicated Jira Cloud and Confluence site for Signal Forge,
-create the Jira project with key SF, and a Confluence space with key SF.
+The dedicated site is `signalforge-lb.atlassian.net`. Its Jira project and
+Confluence space are both named Signal Forge and use key `SF`. Sign-in was
+completed with the owner's Google account. The Free plans show up to 10 users
+and 2 GB storage; Jira currently shows 150 automation steps per subscription
+per month and Confluence shows 50.
 Jira Free currently has 10 users, 2 GB storage and 150 automation steps per
 subscription/month; Confluence Free has 10 users, 2 GB and 50 steps/month.
 Every user on an always-Free Jira site is an admin for all spaces. Confluence
@@ -59,15 +64,25 @@ sensitive projects on the dedicated site. Free cannot provide four
 server-enforced least-privilege agent identities. Use one owner-controlled
 local coordinator credential and separate per-crew operation allowlists.
 
-Configure the issue types, components, labels, and workflow in the Jira blueprint
-below only after the site is connected. Keep workflow/permission changes owner
-controlled. GitHub for Atlassian is an optional Marketplace connector currently
-listed as free; it must be installed by the site owner. No installation was
-performed. The current Jira pricing comparison lists the official Rovo MCP
-server as Free, while Rovo Search/Chat/Agents require a Standard+ product and
-Atlassian says Rovo cannot be enabled for generic Gmail domains. Exact Free-site
-MCP eligibility is unverified, so the local direct REST client remains the
-recommended path.
+The project has Epic, Story, Task, Bug, Spike, Compliance Item, and Subtask
+work types. It has the requested statuses and the explicit transitions from
+Backlog through Done, plus Blocked and Won't Do. The initial wizard's broad
+`Any status` transitions to the first five existing statuses remain, and the
+board columns do not follow the requested order yet. Fix those before treating
+the workflow as enforced.
+
+This is a team-managed project, so it has no native Components scheme. Jira's
+available create-field control creates a global custom field; do not use that
+for a project-only taxonomy. Use a label convention such as
+`component-data-adapters`, `component-kronos`, and `component-legal-compliance`
+until a project-scoped Components option is available. Jira issue labels are
+free-form, not a preset list. Keep workflow/permission changes owner controlled.
+GitHub for Atlassian is an optional Marketplace connector currently listed as
+free, but it has not been installed or authorized. The current Jira pricing
+comparison lists the official Rovo MCP server as Free, while Rovo
+Search/Chat/Agents require a Standard+ product and Atlassian says Rovo cannot
+be enabled for generic Gmail domains. Exact Free-site MCP eligibility is
+unverified, so the local direct REST client remains the recommended path.
 
 The owner creates a Jira API token using the official
 [Atlassian token flow](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/).
@@ -97,10 +112,11 @@ asks for billing, stop and use the Standard tier. The Drive MCP endpoint is
 https://drivemcp.googleapis.com/mcp/v1. Verify the exact gwscli release and
 Windows OAuth token storage before any private content is used.
 
-Create Signal Forge HQ with Legal Drafts, Contracts, Compliance Evidence,
-Investor & GTM, and Release Notes. Leave all legal material labelled draft
-until an attorney reviews it. No Google project, OAuth client, Drive folder or
-document has been created in this session.
+Signal Forge HQ and the `Legal Drafts`, `Contracts`, `Compliance Evidence`,
+`Investor & GTM`, and `Release Notes` folders were created in earlier browser
+work. No Google API OAuth client or `gwscli` login is configured. The six local
+legal memos have not been mirrored to Drive. Leave all legal material labelled
+draft until a licensed attorney reviews it.
 ## 5. Local workspace and action log
 
 Use `C:\Users\PC\signalforge-agents\workspace` for ticket drafts, PR review
@@ -114,9 +130,11 @@ bodies, credentials, customer data, or source payloads.
 - Issue types: Epic, Story, Task, Bug, Spike, Compliance Item.
 - Workflow: `Backlog → Triaged → Ready → In Progress → In Review → Verified → Done`,
   with `Blocked` and `Won't Do`.
-- Components: `data-adapters`, `strategy-lab`, `kronos`, `scheduler`,
+- Component taxonomy: `data-adapters`, `strategy-lab`, `kronos`, `scheduler`,
   `dashboard-htmx`, `persistence-sqlite`, `execution-boundary`, `cli`,
-  `safety-invariants`, `docs`, `legal-compliance`, `infra`.
+  `safety-invariants`, `docs`, `legal-compliance`, `infra`. In this
+  team-managed project, represent the primary component with a `component-*`
+  issue label; do not create a global custom field as a substitute.
 - Labels: the requested `safety-critical`, `adr-0006`, `invariant-S1` through
   `invariant-S12`, `needs-attorney`, `needs-human`, `agent-created`, and
   `security-incident`. Because `pyproject.toml` also contains S11a/S11b, S13,
@@ -125,7 +143,8 @@ bodies, credentials, customer data, or source payloads.
   repository resolves its numbering collision. Do not silently map one S15
   label to both FX and grid.
 - The only proposed Jira automations are component assignment and moving a linked
-  issue after its PR merges. Recheck monthly free-plan usage before enabling.
+  issue after its PR merges. Neither rule is configured. Recheck monthly free-plan
+  usage before enabling; a merge must never auto-merge or mark Done.
 - Reporter cap: 15 new tickets/run. Search JQL for duplicates first; comment on
   an existing issue if one matches.
 
@@ -163,3 +182,4 @@ See [RESEARCH.md](RESEARCH.md) for the dated plan checks, Rovo/Gmail caveat,
 Google's free Standard tier and 2027 policy date, local agent architecture,
 security advisory, example repositories, and videos. Those examples inform
 workflow ideas only; none is an approved dependency or security design.
+
