@@ -1,12 +1,13 @@
 # Enterprise program Jira drafts
 
-**Local drafts only — not posted to Jira.** SF project access is not connected.
+**Local drafts only — not posted to Jira.** The `SF` project exists, but the
+Atlassian API connector is not connected.
 Each story is an outline requiring owner triage. No attorney or provider
 statement is approved merely because it appears here.
 
 ## Epic SF-E1 — Product and regulatory boundary
 
-Component: legal-compliance. Labels: needs-attorney, needs-human.
+Component label: `component-legal-compliance`. Labels: `needs-attorney`, `needs-human`.
 
 | Draft issue | Acceptance criteria | Dependencies |
 |---|---|---|
@@ -17,7 +18,7 @@ Component: legal-compliance. Labels: needs-attorney, needs-human.
 
 ## Epic SF-E2 — Market-data rights and entitlements
 
-Component: data-adapters. Labels: legal-compliance, needs-attorney.
+Component label: `component-data-adapters`. Labels: `legal-compliance`, `needs-attorney`.
 
 | Draft issue | Acceptance criteria | Dependencies |
 |---|---|---|
@@ -28,7 +29,7 @@ Component: data-adapters. Labels: legal-compliance, needs-attorney.
 
 ## Epic SF-E3 — Multi-tenant security and audit evidence
 
-Component: infra. Labels: safety-critical, needs-human.
+Component label: `component-infra`. Labels: `safety-critical`, `needs-human`.
 
 | Draft issue | Acceptance criteria | Dependencies |
 |---|---|---|
@@ -40,7 +41,7 @@ Component: infra. Labels: safety-critical, needs-human.
 
 ## Epic SF-E4 — Performance disclosure controls
 
-Component: strategy-lab. Labels: safety-critical, needs-human, needs-attorney.
+Component label: `component-strategy-lab`. Labels: `safety-critical`, `needs-human`, `needs-attorney`.
 
 | Draft issue | Acceptance criteria | Dependencies |
 |---|---|---|
@@ -50,7 +51,7 @@ Component: strategy-lab. Labels: safety-critical, needs-human, needs-attorney.
 
 ## Epic SF-E5 — Enterprise contracts and privacy
 
-Component: legal-compliance. Labels: needs-attorney, needs-human.
+Component label: `component-legal-compliance`. Labels: `needs-attorney`, `needs-human`.
 
 | Draft issue | Acceptance criteria | Dependencies |
 |---|---|---|
@@ -60,7 +61,7 @@ Component: legal-compliance. Labels: needs-attorney, needs-human.
 
 ## Epic SF-E6 — Entity, IP and go-to-market
 
-Component: legal-compliance. Labels: needs-attorney, needs-human.
+Component label: `component-legal-compliance`. Labels: `needs-attorney`, `needs-human`.
 
 | Draft issue | Acceptance criteria | Dependencies |
 |---|---|---|
@@ -73,6 +74,8 @@ Component: legal-compliance. Labels: needs-attorney, needs-human.
 ## Automation scope after setup
 
 Keep recurring Jira automation to two rules: component-to-owner assignment and
-transition to Verified after an exact linked PR merge event. Do not auto-merge,
+transition to Verified after an exact linked PR merge event. Neither rule is
+configured in Jira yet. Do not auto-merge,
 auto-close, grant permissions, or close stale work. Review actual project
 capabilities and the current monthly automation budget before enabling anything.
+
